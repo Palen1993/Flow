@@ -12,6 +12,7 @@ Diálogo modal Glassmorphism 100% navegable con mando para:
 import os
 import sys
 import subprocess
+import threading
 import tkinter as tk
 from typing import Dict, Any, Optional, Callable, List
 import customtkinter as ctk
@@ -416,7 +417,9 @@ class SaveBackupDialog(BaseGlassDialog):
                 c.configure(border_color=COLOR_BORDER_CARD, border_width=1)
 
     def _create_backup_action(self):
-        """Dispara la creación inmediata de una copia de seguridad en .zip."""
+        """Dispara la creación asíncrona de una copia de seguridad en .zip sin bloquear la UI."""
+        if getattr(self, "_io_busy", False):
+            return
         if not self.current_save_path or not os.path.isdir(self.current_save_path):
             show_error(
                 "Carpeta de Guardado No Encontrada",
@@ -426,36 +429,54 @@ class SaveBackupDialog(BaseGlassDialog):
             )
             return
 
+        self._io_busy = True
         self.btn_create_backup.configure(state="disabled", text="⏳ Creando copia en .zip...")
         self.update_idletasks()
+        self.start_bg_task()
+        target_save_path = self.current_save_path
 
-        res = create_save_backup(self.game, save_path=self.current_save_path, comment="Copia manual")
-        self.btn_create_backup.configure(state="normal", text="💾  Crear Copia de Seguridad Ahora (A)")
-
-        if res.get("success"):
+        def _worker():
+            res = {"success": False, "error": "Error desconocido"}
             try:
-                feedback_click()
-                trigger_haptic(0.2, 0.2, 60)
-            except Exception:
-                pass
-            if self.on_game_updated:
-                try:
-                    self.on_game_updated(self.game)
-                except Exception:
-                    pass
-            self.selected_backup_idx = 0
-            self._refresh_backups()
-            show_info(
-                "Copia de Seguridad Creada",
-                f"Se creó con éxito la copia '{res['zip_name']}'\n"
-                f"Archivos respaldados: {res['files_count']} ({format_bytes_size(res['size_bytes'])} comprimidos).",
-                parent=self
-            )
-        else:
-            show_error("Error al Crear Copia", res.get("error", "Error desconocido"), parent=self)
+                res = create_save_backup(self.game, save_path=target_save_path, comment="Copia manual")
+            except Exception as exc:
+                res = {"success": False, "error": str(exc)}
+            finally:
+                def _on_done(result=res):
+                    self._io_busy = False
+                    if not self.winfo_exists():
+                        return
+                    self.btn_create_backup.configure(state="normal", text="💾  Crear Copia de Seguridad Ahora (A)")
+                    if result.get("success"):
+                        try:
+                            feedback_click()
+                            trigger_haptic(0.2, 0.2, 60)
+                        except Exception:
+                            pass
+                        if self.on_game_updated:
+                            try:
+                                self.on_game_updated(self.game)
+                            except Exception:
+                                pass
+                        self.selected_backup_idx = 0
+                        self._refresh_backups()
+                        show_info(
+                            "Copia de Seguridad Creada",
+                            f"Se creó con éxito la copia '{result['zip_name']}'\n"
+                            f"Archivos respaldados: {result['files_count']} ({format_bytes_size(result['size_bytes'])} comprimidos).",
+                            parent=self
+                        )
+                    else:
+                        show_error("Error al Crear Copia", result.get("error", "Error desconocido"), parent=self)
+
+                self.finish_bg_task(_on_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _restore_backup_prompt(self, zip_path: str, zip_name: str):
-        """Pide confirmación antes de restaurar una copia de seguridad."""
+        """Pide confirmación y restaura la copia de seguridad en segundo plano."""
+        if getattr(self, "_io_busy", False):
+            return
         if not self.current_save_path:
             show_error(
                 "Destino No Encontrado",
@@ -474,19 +495,40 @@ class SaveBackupDialog(BaseGlassDialog):
         if not confirmed:
             return
 
-        res = restore_save_backup(self.game, zip_path, target_dir=self.current_save_path, create_safety_backup=True)
-        if res.get("success"):
+        self._io_busy = True
+        self.btn_create_backup.configure(state="disabled", text="⏳ Restaurando copia...")
+        self.update_idletasks()
+        self.start_bg_task()
+        target_save_path = self.current_save_path
+
+        def _worker():
+            res = {"success": False, "error": "Error desconocido"}
             try:
-                feedback_click()
-            except Exception:
-                pass
-            self._refresh_backups()
-            msg = f"Partida restaurada con éxito desde '{zip_name}'."
-            if res.get("safety_backup"):
-                msg += f"\n\nSe creó una copia preventiva: '{res['safety_backup']['zip_name']}'."
-            show_info("Restauración Completada", msg, parent=self)
-        else:
-            show_error("Error de Restauración", res.get("error", "Error desconocido"), parent=self)
+                res = restore_save_backup(self.game, zip_path, target_dir=target_save_path, create_safety_backup=True)
+            except Exception as exc:
+                res = {"success": False, "error": str(exc)}
+            finally:
+                def _on_done(result=res):
+                    self._io_busy = False
+                    if not self.winfo_exists():
+                        return
+                    self.btn_create_backup.configure(state="normal", text="💾  Crear Copia de Seguridad Ahora (A)")
+                    if result.get("success"):
+                        try:
+                            feedback_click()
+                        except Exception:
+                            pass
+                        self._refresh_backups()
+                        msg = f"Partida restaurada con éxito desde '{zip_name}'."
+                        if result.get("safety_backup"):
+                            msg += f"\n\nSe creó una copia preventiva: '{result['safety_backup']['zip_name']}'."
+                        show_info("Restauración Completada", msg, parent=self)
+                    else:
+                        show_error("Error de Restauración", result.get("error", "Error desconocido"), parent=self)
+
+                self.finish_bg_task(_on_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _delete_backup_prompt(self, zip_path: str, zip_name: str):
         """Pide confirmación antes de eliminar permanentemente un archivo de backup."""

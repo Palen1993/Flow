@@ -231,6 +231,17 @@ class WindowStateService:
         if cover_stage:
             cw = max(self.app.winfo_screenwidth(), self.app.winfo_width())
             ch = max(self.app.winfo_screenheight(), self.app.winfo_height())
+            if is_windows():
+                try:
+                    hmon = win32api.MonitorFromWindow(self.app.winfo_id(), win32con.MONITOR_DEFAULTTONEAREST)
+                    rc = win32api.GetMonitorInfo(hmon).get("Monitor")
+                    if rc and len(rc) == 4:
+                        mon_w = int(rc[2] - rc[0])
+                        mon_h = int(rc[3] - rc[1])
+                        if mon_w >= 640 and mon_h >= 400:
+                            cw, ch = mon_w, mon_h
+                except Exception:
+                    pass
             cover_stage.display_scale = max(0.75, min(2.5, ch / 1080.0))
             is_stack = hasattr(cover_stage, "_is_vertical_stack_active") and cover_stage._is_vertical_stack_active()
             h_ratio = 0.42 if is_stack else 0.44

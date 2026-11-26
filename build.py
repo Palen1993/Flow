@@ -61,8 +61,8 @@ def main():
 
     # 4. Generar configuración de gamepad limpia con valores predeterminados
     default_gamepad_config = {
-        "selected_controller_id": "xinput_all",
-        "selected_controller_name": "🎮 Mandos Xbox / XInput (Inalámbrico o USB)",
+        "selected_controller_id": "any",
+        "selected_controller_name": "Cualquier Mando Conectado (Universal)",
         "auto_launch_on_connect": True,
         "close_on_game_launch": True,
         "launch_on_xbox_button": True,

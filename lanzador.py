@@ -17,6 +17,7 @@ import customtkinter as ctk
 from app import App
 from core.system import ensure_admin
 from core.logger import get_logger
+from core.platform_layer import is_windows
 
 logger = get_logger("Main")
 
@@ -44,6 +45,8 @@ _GLOBAL_LAUNCHER_MUTEX = None
 def acquire_single_instance_mutex():
     """Garantiza que solo pueda existir una única instancia del lanzador ejecutándose a la vez."""
     global _GLOBAL_LAUNCHER_MUTEX
+    if not is_windows():
+        return True
     kernel32 = ctypes.windll.kernel32
     mutex_name = "Local\\GameFlowLauncherAppMutex"
     h_mutex = kernel32.CreateMutexW(None, False, mutex_name)
@@ -54,10 +57,11 @@ def acquire_single_instance_mutex():
     return h_mutex
 
 def main():
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("gameflow.launcher.liquidglass.v1")
-    except Exception:
-        pass
+    if is_windows():
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("gameflow.launcher.liquidglass.v1")
+        except Exception:
+            pass
 
     _mutex = acquire_single_instance_mutex()
     if not _mutex:
@@ -72,10 +76,11 @@ def main():
         sys.exit(0)
 
     ensure_admin()
-    try:
-        ctypes.windll.winmm.timeBeginPeriod(1)
-    except Exception:
-        pass
+    if is_windows():
+        try:
+            ctypes.windll.winmm.timeBeginPeriod(1)
+        except Exception:
+            pass
         
     ctk.set_appearance_mode("dark")
     ctk.set_default_color_theme("blue")

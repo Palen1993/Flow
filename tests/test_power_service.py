@@ -11,6 +11,7 @@ import sys
 # Asegurar path al proyecto
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+import core.power_service as power_mod
 from core.power_service import (
     get_device_model_info,
     get_system_battery_status,
@@ -28,8 +29,17 @@ from core.power_service import (
 class TestPowerService(unittest.TestCase):
 
     def setUp(self):
-        # Restablecer modo inicial a equilibrado
+        self._orig_cached_mode = power_mod._CURRENT_CACHED_MODE
+        self._orig_prev_mode = power_mod._PREVIOUS_SESSION_MODE
+        self._win_patch = patch("core.power_service.is_windows", return_value=False)
+        self._win_patch.start()
+        # Restablecer modo inicial aislado (sin invocar powercfg real del host)
         set_power_mode("balanced")
+
+    def tearDown(self):
+        self._win_patch.stop()
+        power_mod._CURRENT_CACHED_MODE = self._orig_cached_mode
+        power_mod._PREVIOUS_SESSION_MODE = self._orig_prev_mode
 
     def test_power_profiles_constants(self):
         """Verifica que los 3 perfiles requeridos existan con sus metadatos."""

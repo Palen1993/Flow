@@ -1,6 +1,7 @@
 import os
 import math
 import hashlib
+import threading
 from typing import List, Tuple, Dict, Optional
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageChops
 from core.config import JEWELS_CACHE_DIR
@@ -297,11 +298,6 @@ def render_cover_flow_from_flat(flat_cover: Image.Image, size: int, angle_factor
     shade_layer.putalpha(shaded_alpha)
     warped = Image.alpha_composite(warped, shade_layer)
     return prevent_transparency_color_collision(warped), target_w, th
-
-def render_cover_flow_element(base_album: Image.Image, size: int = 230, angle_factor: float = 0.0, has_reflection: bool = True) -> Tuple[Image.Image, int, int]:
-    """Genera una carátula con su reflejo (opcional) y proyección 3D de Cover Flow de alto rendimiento."""
-    flat_cover, sz, tot_h = prepare_flat_cover(base_album, size, has_reflection=has_reflection)
-    return render_cover_flow_from_flat(flat_cover, size, angle_factor, has_reflection=has_reflection)
 
 
 def scale_alpha_mask(mask: Image.Image, alpha_scale: float) -> Image.Image:
@@ -661,6 +657,14 @@ def compose_big_picture_wallpaper_bg(
     base_dark = Image.new('RGB', (w, h), base_dark_color)
     return Image.blend(base_dark, wp_fitted, alpha_factor)
 
+def _cover_path_cache_tag(cover_path: Optional[str]) -> str:
+    """Genera un prefijo corto determinista para indexar e invalidar variantes de una carátula."""
+    if not cover_path:
+        return "proc"
+    norm_p = os.path.normcase(os.path.abspath(cover_path))
+    return hashlib.md5(norm_p.encode("utf-8")).hexdigest()[:10]
+
+
 def get_cached_jewel_case(
     cover_path: Optional[str],
     name: str = "",
@@ -691,7 +695,8 @@ def get_cached_jewel_case(
 
     cache_params = f"{cover_path}:{mtime}:{fsize}:{size}:{fit_mode}:{crop_anchor}:{crop_offset}:{name}"
     cache_hash = hashlib.md5(cache_params.encode("utf-8")).hexdigest()
-    cache_file = os.path.join(JEWELS_CACHE_DIR, f"{cache_hash}.png")
+    path_tag = _cover_path_cache_tag(cover_path)
+    cache_file = os.path.join(JEWELS_CACHE_DIR, f"{path_tag}_{cache_hash}.png")
 
     if os.path.isfile(cache_file):
         try:
@@ -721,7 +726,7 @@ def get_cached_jewel_case(
     )
 
     try:
-        tmp_cache = f"{cache_file}.tmp"
+        tmp_cache = f"{cache_file}.tmp_{os.getpid()}_{threading.get_ident()}"
         jewel.save(tmp_cache, "PNG", compress_level=1)
         os.replace(tmp_cache, cache_file)
     except Exception:
@@ -736,11 +741,20 @@ def invalidate_jewel_case_cache(cover_path: str = ""):
             return
         if not cover_path:
             for f in os.listdir(JEWELS_CACHE_DIR):
-                if f.endswith(".png") or f.endswith(".tmp"):
+                if f.endswith(".png") or ".tmp" in f:
                     try:
                         os.remove(os.path.join(JEWELS_CACHE_DIR, f))
                     except Exception:
                         pass
+            return
+
+        prefix = f"{_cover_path_cache_tag(cover_path)}_"
+        for f in os.listdir(JEWELS_CACHE_DIR):
+            if f.startswith(prefix):
+                try:
+                    os.remove(os.path.join(JEWELS_CACHE_DIR, f))
+                except Exception:
+                    pass
     except Exception:
         pass
 

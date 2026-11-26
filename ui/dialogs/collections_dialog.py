@@ -132,7 +132,7 @@ class CollectionsFilterDialog(BaseGlassDialog):
         btn_close.pack(side="right")
 
         # Subtítulo explicativo
-        sub_text = "Navega ↑/↓  │  (A) Habilitar/Deshabilitar  │  (LB / RB) Subir/Bajar orden  │  (X) Nueva Lista"
+        sub_text = "Navega ↑/↓  │  (A) Activar  │  (LB/RB) Orden  │  (X) Nueva Lista  │  (Y) Eliminar"
         lbl_sub = ctk.CTkLabel(
             self.main_card,
             text=sub_text,
@@ -365,15 +365,18 @@ class CollectionsFilterDialog(BaseGlassDialog):
                     self._load_shelves_data()
                     self._render_shelves_list()
 
-        val = prompt_on_screen_keyboard(
+        family = getattr(self.parent, "_current_controller_family", "xbox")
+        prompt_on_screen_keyboard(
             self,
             title="Nueva Lista Personalizada",
             initial_text="",
-            placeholder="Ej. Cooperativos",
-            on_confirm=_apply_new_name
+            on_confirm=_apply_new_name,
+            family=family,
         )
-        if isinstance(val, str) and val.strip():
-            _apply_new_name(val)
+
+    def on_cancel(self):
+        """Asegura que Escape / Alt+F4 guarden el orden antes de cerrar igual que el botón B."""
+        self._save_and_close()
 
     def _save_and_close(self):
         # Asegurarse de que al menos 1 lista permanezca habilitada
@@ -435,6 +438,13 @@ class CollectionsFilterDialog(BaseGlassDialog):
         if inputs.get("x", False) and not prev_inputs.get("x", False):
             self._prompt_new_collection()
             return True
+
+        # Botón Y: Eliminar estantería personalizada seleccionada
+        if inputs.get("y", False) and not prev_inputs.get("y", False):
+            if 0 <= self.selected_row_idx < len(self.shelves_data):
+                if self.shelves_data[self.selected_row_idx].get("type") == "custom":
+                    self._delete_shelf(self.selected_row_idx)
+                    return True
 
         # Botón B o Back: Guardar y Salir
         if (inputs.get("b", False) and not prev_inputs.get("b", False)) or \

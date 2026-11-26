@@ -69,7 +69,14 @@ def create_desktop_shortcut(target_exe: str, working_dir: str, icon_path: str):
         $Shortcut.Save()
         Write-Output $ShortcutPath
         '''
-        res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], check=True, capture_output=True, text=True)
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         shortcut_path = res.stdout.strip() or "Escritorio\\GameFlow.lnk"
         print(f"  [OK] Acceso directo creado en el Escritorio: {shortcut_path}")
         return True

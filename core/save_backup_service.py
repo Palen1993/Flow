@@ -295,7 +295,8 @@ def create_save_backup(
     save_path: Optional[str] = None,
     comment: str = "Copia manual",
     max_backups: int = 10,
-    prune: bool = True
+    prune: bool = True,
+    wait_for_cloud_sync: bool = False
 ) -> Dict[str, Any]:
     """
     Crea un archivo .zip con todos los archivos de guardado y un manifest de metadatos.
@@ -368,7 +369,7 @@ def create_save_backup(
         # Gancho de Sincronización en la Nube (Cloud Save Sync)
         try:
             from core.cloud_sync_service import maybe_auto_sync_backup
-            maybe_auto_sync_backup(game, zip_path)
+            maybe_auto_sync_backup(game, zip_path, wait=wait_for_cloud_sync)
         except Exception as cse:
             logger.debug(f"Aviso en hook de auto-sync de nube: {cse}")
 
@@ -551,13 +552,35 @@ def delete_save_backup(zip_path: str) -> bool:
         return False
 
 
-def run_auto_save_backup_async(game: Dict[str, Any], max_backups: int = 10):
-    """Lanza la creación de una copia de seguridad en un hilo secundario sin congelar la interfaz."""
-    def _worker():
+def run_auto_save_backup_async(
+    game: Dict[str, Any],
+    max_backups: int = 10,
+    wait: bool = False,
+    delay_seconds: float = 1.0
+) -> Optional[threading.Thread]:
+    """
+    Lanza la creación de una copia de seguridad automática.
+    - wait=False (defecto): hilo secundario daemon sin congelar la interfaz.
+    - wait=True: ejecuta de forma síncrona (incluyendo Cloud Sync) antes de retornar,
+      evitando que procesos cortos como sentinel_process.py mueran antes de guardar.
+    """
+    def _run():
         try:
-            time.sleep(1.0)  # Breve pausa para asegurar que el proceso del juego liberó los archivos
-            create_save_backup(game, comment="Copia automática al salir", max_backups=max_backups)
+            if delay_seconds > 0:
+                time.sleep(delay_seconds)  # Breve pausa para asegurar que el proceso del juego liberó los archivos
+            create_save_backup(
+                game,
+                comment="Copia automática al salir",
+                max_backups=max_backups,
+                wait_for_cloud_sync=wait
+            )
         except Exception as e:
             logger.warning(f"Error en worker de auto backup para '{game.get('name')}': {e}")
 
-    threading.Thread(target=_worker, daemon=True).start()
+    if wait:
+        _run()
+        return None
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    return t

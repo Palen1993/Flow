@@ -14,6 +14,8 @@ Módulo encargado de:
 import os
 import re
 import sys
+import time
+import threading
 from typing import List, Dict, Any, Optional, Tuple
 
 try:
@@ -29,7 +31,7 @@ except Exception:
 
     def save_json_atomic(filepath: str, data: Any):
         import json
-        tmp = filepath + ".tmp"
+        tmp = f"{filepath}.tmp_{os.getpid()}_{threading.get_ident()}"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp, filepath)
@@ -348,11 +350,25 @@ def save_emulators_config(config: Dict[str, Any], filepath: Optional[str] = None
         return False
 
 
-def detect_installed_emulators() -> Dict[str, List[str]]:
+_DETECTED_EMULATORS_CACHE: Optional[Dict[str, List[str]]] = None
+_DETECTED_EMULATORS_TS: float = 0.0
+_DETECTED_EMULATORS_TTL: float = 60.0
+
+
+def detect_installed_emulators(force_refresh: bool = False) -> Dict[str, List[str]]:
     """
     Busca emuladores conocidos instalados en Windows analizando directorios típicos:
     - Program Files, LocalAppData, AppData, C:\\RetroArch, C:\\Emuladores, etc.
+    Usa una caché en memoria con TTL de 60s para evitar recorrer Program Files por cada ROM.
     """
+    global _DETECTED_EMULATORS_CACHE, _DETECTED_EMULATORS_TS
+    now = time.time()
+    if not force_refresh and _DETECTED_EMULATORS_CACHE is not None and (now - _DETECTED_EMULATORS_TS) < _DETECTED_EMULATORS_TTL:
+        return {
+            "retroarch": list(_DETECTED_EMULATORS_CACHE.get("retroarch", [])),
+            "standalone": list(_DETECTED_EMULATORS_CACHE.get("standalone", [])),
+        }
+
     results: Dict[str, List[str]] = {
         "retroarch": [],
         "standalone": []
@@ -408,6 +424,11 @@ def detect_installed_emulators() -> Dict[str, List[str]]:
         except Exception:
             continue
 
+    _DETECTED_EMULATORS_CACHE = {
+        "retroarch": list(results["retroarch"]),
+        "standalone": list(results["standalone"]),
+    }
+    _DETECTED_EMULATORS_TS = time.time()
     return results
 
 
@@ -518,6 +539,7 @@ def scan_folder_for_roms(
 
     supported_exts = set(get_all_supported_rom_extensions())
     games: List[Dict[str, Any]] = []
+    emu_by_system: Dict[str, Optional[Dict[str, str]]] = {}
 
     for root, dirs, files in os.walk(folder_path):
         if not recursive and os.path.abspath(root) != os.path.abspath(folder_path):
@@ -534,15 +556,18 @@ def scan_folder_for_roms(
             if not sys_info:
                 continue
 
-            if allowed_systems and sys_info["id"] not in allowed_systems:
+            sys_id = sys_info["id"]
+            if allowed_systems and sys_id not in allowed_systems:
                 continue
 
             clean_title = clean_rom_name(f)
             platform_name = sys_info["name"]
             default_genre = sys_info.get("default_genre", "Acción y Aventura")
 
-            # Buscar emulador sugerido
-            emu_info = get_emulator_for_system(sys_info["id"])
+            # Buscar emulador sugerido (como máximo 1 consulta por sistema)
+            if sys_id not in emu_by_system:
+                emu_by_system[sys_id] = get_emulator_for_system(sys_id)
+            emu_info = emu_by_system[sys_id]
             emu_path = emu_info["path"] if emu_info else ""
             launch_args = emu_info.get("args_template", "{rom}") if emu_info else ""
 

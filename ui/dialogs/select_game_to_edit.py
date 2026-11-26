@@ -17,7 +17,7 @@ from ui.theme import (
     COLOR_IOS_BLUE, COLOR_IOS_BLUE_HOVER,
     COLOR_BTN_SECONDARY_BG,
     COLOR_TEXT_MAIN, COLOR_TEXT_WHITE, COLOR_TEXT_BRIGHT, COLOR_TEXT_MUTED, COLOR_TEXT_DIM,
-    font_button, font_body, scroll_to_widget, apply_gamepad_focus
+    font_button, font_body, scroll_to_widget, apply_gamepad_focus, hide_from_taskbar
 )
 
 # Caché global en memoria de miniaturas para evitar lecturas de disco y reescalados LANCZOS redundantes
@@ -235,6 +235,7 @@ class SelectGameToEditDialog(BaseGlassDialog):
             self.lift()
             self.focus_force()
             self.attributes("-topmost", True)
+            hide_from_taskbar(self)
             self.grab_set()
         except Exception:
             pass
@@ -745,6 +746,7 @@ class SelectGameToEditDialog(BaseGlassDialog):
             self._center_window()
             try:
                 self.attributes("-topmost", True)
+                hide_from_taskbar(self)
                 self.grab_set()
             except Exception:
                 pass

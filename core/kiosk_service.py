@@ -175,7 +175,13 @@ def launch_windows_explorer() -> Tuple[bool, str]:
         pass
 
     try:
-        subprocess.Popen(["explorer.exe"])
+        subprocess.Popen(
+            ["explorer.exe"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
         logger.info("Explorador de Windows (explorer.exe) lanzado con éxito.")
         return True, "Escritorio de Windows iniciado."
     except Exception as e:

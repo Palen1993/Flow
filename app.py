@@ -77,6 +77,10 @@ class App(ctk.CTk):
         self._collections_dialog = None
         self._modal_stack: List[Any] = []
         self._action_queue: queue.Queue = queue.Queue()
+        self._poll_queue_id = None
+        self._gamepad_tick_id = None
+        self._battery_poll_id = None
+        self._tracked_after_ids: List[Any] = []
         self.gamepad_config = load_gamepad_config()
 
         self.protocol("WM_DELETE_WINDOW", self.open_exit_dialog)
@@ -86,7 +90,7 @@ class App(ctk.CTk):
         self.refresh_shelves(keep_selection=False)
         self.bind_events()
         self._start_gamepad_loop()
-        self.after(50, self._poll_action_queue)
+        self._poll_queue_id = self.after(50, self._poll_action_queue)
 
         # Liberar el botón Xbox de la Game Bar y asegurar el watcher de fondo
         try:
@@ -101,12 +105,36 @@ class App(ctk.CTk):
             target_id = self.gamepad_config.get("selected_controller_id", "any")
             is_conn, _, _ = poll_active_gamepad(target_id)
             if is_conn:
-                self.after(80, self.set_mini_mode)
+                self._tracked_after_ids.append(
+                    self.after(80, lambda: self.set_mini_mode() if self.winfo_exists() else None)
+                )
 
         # Forzar ventana a primer plano absoluto sobre cualquier juego o app activa
-        self.after(60, lambda: force_foreground_window(self.winfo_id()))
+        self._tracked_after_ids.append(
+            self.after(60, lambda: force_foreground_window(self.winfo_id()) if self.winfo_exists() else None)
+        )
         # Iniciar sondeo periódico de nivel de batería del mando (cada 4s)
-        self.after(400, self._poll_battery_status)
+        self._battery_poll_id = self.after(400, self._poll_battery_status)
+
+    def destroy(self):
+        for attr in ("_poll_queue_id", "_gamepad_tick_id", "_battery_poll_id"):
+            job = getattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        for job in getattr(self, "_tracked_after_ids", []):
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        self._tracked_after_ids = []
+        try:
+            super().destroy()
+        except Exception:
+            pass
 
     # -------------------------------------------------------------
     # Propiedades de Estado de Ventana (Compatibilidad con Servicios)
@@ -681,6 +709,12 @@ class App(ctk.CTk):
         )
 
     def _poll_action_queue(self):
+        self._poll_queue_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
         deferred_callables = []
         seen_callable_ids = set()
         try:
@@ -730,7 +764,7 @@ class App(ctk.CTk):
                 logger.error(f"Error ejecutando acción en cola UI: {e}")
 
         if self.winfo_exists():
-            self.after(50, self._poll_action_queue)
+            self._poll_queue_id = self.after(50, self._poll_action_queue)
 
     def _handle_launch_error(self, err_msg: str):
         try:
@@ -835,18 +869,28 @@ class App(ctk.CTk):
                 pass
 
     def _get_topmost_active_modal(self):
-        while self._modal_stack:
-            top = self._modal_stack[-1]
+        alive_stack = []
+        for m in self._modal_stack:
             try:
-                if top.winfo_exists():
-                    return top
+                if m.winfo_exists():
+                    alive_stack.append(m)
             except Exception:
                 pass
-            self._modal_stack.pop()
+        self._modal_stack = alive_stack
 
-        if hasattr(self, "glass_menu") and self.glass_menu and self.glass_menu.winfo_exists():
+        for top in reversed(self._modal_stack):
             try:
-                return self.glass_menu
+                st = str(top.state()).lower()
+                if st in ("withdrawn", "iconic"):
+                    continue
+            except Exception:
+                pass
+            return top
+
+        if hasattr(self, "glass_menu") and self.glass_menu:
+            try:
+                if self.glass_menu.winfo_exists():
+                    return self.glass_menu
             except Exception:
                 pass
         return None
@@ -855,10 +899,15 @@ class App(ctk.CTk):
         self._gamepad_tick()
 
     def _gamepad_tick(self):
+        self._gamepad_tick_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
         # Programar el siguiente ciclo ANTES de ejecutar tick() para que bucles modales anidados
         # (wait_window en exploradores de carpetas ROMs/PC o cuadros de confirmación) jamás congelen el mando a 40 Hz
-        if self.winfo_exists():
-            self.after(25, self._gamepad_tick)
+        self._gamepad_tick_id = self.after(25, self._gamepad_tick)
         target_id = self.gamepad_config.get("selected_controller_id", "any")
         enable_nav = self.gamepad_config.get("enable_controller_nav", True)
         self.gamepad_service.tick(target_id=target_id, enable_nav=enable_nav)
@@ -877,6 +926,12 @@ class App(ctk.CTk):
     # Batería y Diálogos de Configuración
     # -------------------------------------------------------------
     def _poll_battery_status(self):
+        self._battery_poll_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
         try:
             from gamepad_manager import get_gamepad_battery_info
             info = get_gamepad_battery_info()
@@ -914,7 +969,11 @@ class App(ctk.CTk):
         except Exception:
             pass
         self.refresh_games_from_disk_if_modified()
-        self.after(4000, self._poll_battery_status)
+        try:
+            if self.winfo_exists():
+                self._battery_poll_id = self.after(4000, self._poll_battery_status)
+        except Exception:
+            pass
 
     def _show_battery_info(self):
         def _create():

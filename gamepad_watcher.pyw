@@ -15,6 +15,12 @@ DIR = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.p
 if DIR not in sys.path:
     sys.path.insert(0, DIR)
 
+from core.platform_layer import is_windows
+try:
+    from core.config import STORAGE_DIR
+except Exception:
+    STORAGE_DIR = DIR
+
 from gamepad_manager import (
     load_gamepad_config, poll_active_gamepad, ensure_gamebar_nexus_disabled,
     ensure_watcher_running, get_pythonw_executable, force_foreground_window
@@ -24,6 +30,8 @@ from gamepad_manager import (
 # Garantizar Instancia Única mediante Mutex de Windows
 # -------------------------------------------------------------
 def acquire_single_instance_mutex():
+    if not is_windows():
+        return None
     kernel32 = ctypes.windll.kernel32
     mutex_name = "Local\\GameFlowSteamOSWatcherMutex"
     h_mutex = kernel32.CreateMutexW(None, False, mutex_name)
@@ -84,7 +92,7 @@ def kill_hung_games() -> bool:
 
 def focus_launcher_window(pid: int) -> bool:
     """Enfoca y restaura la ventana del lanzador correspondiente al PID dado."""
-    if not pid:
+    if not pid or not is_windows():
         return False
     hwnds = []
     def enum_cb(hwnd, _):
@@ -106,7 +114,8 @@ def focus_launcher_window(pid: int) -> bool:
 
 def log_watcher(msg: str):
     try:
-        log_path = os.path.join(DIR, "watcher.log")
+        os.makedirs(STORAGE_DIR, exist_ok=True)
+        log_path = os.path.join(STORAGE_DIR, "watcher.log")
         if os.path.isfile(log_path) and os.path.getsize(log_path) > 200 * 1024:
             try:
                 with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -121,7 +130,7 @@ def log_watcher(msg: str):
         pass
 
 _last_launch_time = 0.0
-_LAUNCH_STAMP_FILE = os.path.join(DIR, ".launch_timestamp")
+_LAUNCH_STAMP_FILE = os.path.join(STORAGE_DIR, ".launch_timestamp")
 
 def _is_interprocess_cooldown_active(cooldown_sec: float = 2.2) -> bool:
     """Verifica y actualiza un timestamp compartido entre procesos para evitar doble arranque (daemon vs ms-gamebar)."""
@@ -189,12 +198,18 @@ def launch_or_focus():
             log_watcher(f"launch_or_focus: ShellExecuteW retornó {ret}")
             if ret <= 32:
                 flags = (0x08000000 | 0x00000200)
-                p = subprocess.Popen([launcher_exe], cwd=DIR, creationflags=flags)
+                p = subprocess.Popen(
+                    [launcher_exe], cwd=DIR, creationflags=flags,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
                 log_watcher(f"launch_or_focus: Popen fallback PID={p.pid}")
         except Exception as e:
             log_watcher(f"launch_or_focus: error: {e}")
             flags = (0x08000000 | 0x00000200)
-            p = subprocess.Popen([launcher_exe], cwd=DIR, creationflags=flags)
+            p = subprocess.Popen(
+                [launcher_exe], cwd=DIR, creationflags=flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
             log_watcher(f"launch_or_focus: exception fallback PID={p.pid}")
         return
 
@@ -212,12 +227,18 @@ def launch_or_focus():
         log_watcher(f"launch_or_focus: ShellExecuteW retornó {ret}")
         if ret <= 32:
             flags = (0x08000000 | 0x00000200)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-            p = subprocess.Popen([pythonw, launcher_path], cwd=DIR, creationflags=flags)
+            p = subprocess.Popen(
+                [pythonw, launcher_path], cwd=DIR, creationflags=flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
             log_watcher(f"launch_or_focus: Popen fallback PID={p.pid}")
     except Exception as e:
         log_watcher(f"launch_or_focus: error: {e}")
         flags = (0x08000000 | 0x00000200)
-        p = subprocess.Popen([pythonw, launcher_path], cwd=DIR, creationflags=flags)
+        p = subprocess.Popen(
+            [pythonw, launcher_path], cwd=DIR, creationflags=flags,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
         log_watcher(f"launch_or_focus: exception fallback PID={p.pid}")
 
 
@@ -227,7 +248,10 @@ def launch_or_focus_overlay():
     if getattr(sys, 'frozen', False) and os.path.isfile(overlay_exe):
         try:
             flags = (0x08000000 | 0x00000200)
-            subprocess.Popen([overlay_exe], cwd=DIR, creationflags=flags)
+            subprocess.Popen(
+                [overlay_exe], cwd=DIR, creationflags=flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
             return
         except Exception:
             pass
@@ -237,7 +261,10 @@ def launch_or_focus_overlay():
     if os.path.isfile(overlay_script):
         try:
             flags = (0x08000000 | 0x00000200)
-            subprocess.Popen([pythonw, overlay_script], cwd=DIR, creationflags=flags)
+            subprocess.Popen(
+                [pythonw, overlay_script], cwd=DIR, creationflags=flags,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
             return
         except Exception:
             pass
@@ -342,6 +369,10 @@ if __name__ == "__main__":
         sys.exit(0)
     except Exception as e:
         import traceback
-        with open(os.path.join(DIR, "watcher_crash.log"), "w", encoding="utf-8") as f:
-            f.write(f"Exited with: {type(e).__name__}: {e}\n")
-            f.write(traceback.format_exc())
+        try:
+            os.makedirs(STORAGE_DIR, exist_ok=True)
+            with open(os.path.join(STORAGE_DIR, "watcher_crash.log"), "w", encoding="utf-8") as f:
+                f.write(f"Exited with: {type(e).__name__}: {e}\n")
+                f.write(traceback.format_exc())
+        except Exception:
+            pass

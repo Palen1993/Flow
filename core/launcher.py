@@ -205,93 +205,6 @@ def sync_game_display_config(game_path: str, target_monitor_index: int, target_m
     except Exception as e:
         logger.error(f"Error al sincronizar config gráfica: {e}")
 
-def run_game_sentinel(initial_pids: list, exe_base: str, target_monitor_rect: tuple, target_monitor_name: str):
-    """
-    Capa 6 - Centinela Activo en segundo plano (Daemon Guard).
-    Supervisa la ventana del juego durante el arranque y a lo largo de su ejecución.
-    Si el motor gráfico intenta secuestrar la pantalla o cambiar de monitor en caliente
-    (por ejemplo, tras cargar logos, intros cinemáticas o partidas guardadas a los 15-20 segundos),
-    el centinela lo detecta inmediatamente y lo devuelve al monitor seleccionado sin intervención del usuario.
-    """
-    t_left, t_top, t_right, t_bottom = target_monitor_rect
-    start_time = time.time()
-    tracked_pids = set(initial_pids or [])
-    last_correction_time = 0
-    logger.info(f"Guardia activa iniciada para {target_monitor_name} {target_monitor_rect}")
-
-    while True:
-        try:
-            # 1. Comprobar si los procesos siguen con vida
-            alive_pids = {p for p in tracked_pids if psutil.pid_exists(p)}
-
-            # Buscar por nombre si no tenemos PIDs vivos
-            if not alive_pids and exe_base:
-                for p in psutil.process_iter(['pid', 'name']):
-                    try:
-                        p_name = (p.info.get('name') or '').lower()
-                        if p_name == exe_base or ('shipping' in exe_base and 'shipping' in p_name):
-                            alive_pids.add(p.pid)
-                    except Exception:
-                        pass
-
-            if not alive_pids:
-                logger.info(f"El proceso del juego ({exe_base}) ha concluido. Centinela apagado.")
-                break
-
-            # Incorporar procesos hijos
-            for p in list(alive_pids):
-                tracked_pids.add(p)
-                try:
-                    proc = psutil.Process(p)
-                    for child in proc.children(recursive=True):
-                        tracked_pids.add(child.pid)
-                        alive_pids.add(child.pid)
-                except Exception:
-                    pass
-
-            # 2. Supervisar ventanas visibles del juego
-            windows = get_game_windows(list(alive_pids))
-            if windows:
-                for w in windows:
-                    # Si hay varias, priorizar ventanas de juego reales
-                    if not w.get("is_main_candidate", False) and len(windows) > 1:
-                        continue
-
-                    hwnd = w["hwnd"]
-                    rect = w["rect"]
-
-                    # Comprobar si está dentro de los límites del monitor objetivo (tolerancia 25px)
-                    is_inside = (
-                        rect[0] >= t_left - 25 and rect[1] >= t_top - 25 and
-                        rect[2] <= t_right + 25 and rect[3] <= t_bottom + 25
-                    )
-
-                    if not is_inside and (time.time() - last_correction_time > 0.8):
-                        last_correction_time = time.time()
-                        w_title = w.get('title') or w.get('safe_title', 'Juego')
-                        logger.warning(f"¡Re-anclaje detectado en caliente! '{w_title}' se desvió a Rect={rect}. Devolviendo a {target_monitor_name}...")
-                        move_window_to_monitor(hwnd, target_monitor_rect, force_borderless=True)
-                        time.sleep(0.15)
-                        try:
-                            check_r = win32gui.GetWindowRect(hwnd)
-                            still_out = not (
-                                check_r[0] >= t_left - 30 and check_r[1] >= t_top - 30 and
-                                check_r[2] <= t_right + 30 and check_r[3] <= t_bottom + 30
-                            )
-                            if still_out:
-                                force_dwm_window_shift_to_monitor(hwnd, target_monitor_rect)
-                        except Exception:
-                            pass
-
-        except Exception as e:
-            pass
-
-        # Frecuencia de chequeo adaptativa:
-        # Primeros 45s (fase crítica de intro/carga de saves): 0.5s
-        # Resto de la partida: 1.5s (coste de CPU < 0.001%)
-        elapsed = time.time() - start_time
-        time.sleep(0.5 if elapsed < 45.0 else 1.5)
-
 def spawn_detached_sentinel(pids: list, exe_base: str, target_monitor_rect: tuple, target_monitor_name: str, game_path: str = ""):
     """
     Capa 6 - Guardián Desacoplado Independiente (Standalone Daemon).
@@ -341,7 +254,15 @@ def spawn_detached_sentinel(pids: list, exe_base: str, target_monitor_rect: tupl
         CREATE_NEW_PROCESS_GROUP = 0x00000200
         flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
 
-        proc = subprocess.Popen(cmd, cwd=base_dir, creationflags=flags, close_fds=True)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=base_dir,
+            creationflags=flags,
+            close_fds=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         logger.info(f"Guardián desacoplado iniciado (PID {proc.pid}) para {target_monitor_name} {target_monitor_rect}")
         return proc.pid
     except Exception as e:

@@ -1,3 +1,4 @@
+import queue
 import sys
 from typing import Optional, Any
 import tkinter as tk
@@ -93,6 +94,9 @@ class BaseGlassDialog(ctk.CTkToplevel):
         self._drag_x = 0
         self._drag_y = 0
         self._pending_afters = []
+        self._action_queue = queue.Queue()
+        self._action_poll_id = None
+        self._active_bg_tasks = 0
         
         # Centrado y redondeado automático
         self.center_window()
@@ -115,8 +119,9 @@ class BaseGlassDialog(ctk.CTkToplevel):
         # Registro en la Pila de Modales O(1)
         self._register_in_modal_stack()
         
-        # Enlaces de teclado estándar
+        # Enlaces de teclado estándar y cierre Alt+F4
         self.bind("<Escape>", lambda e: self.on_cancel())
+        self.protocol("WM_DELETE_WINDOW", self.on_cancel)
         self.bind("<Destroy>", self._on_destroy_event)
 
     def _find_root_app(self) -> Optional[Any]:
@@ -144,6 +149,14 @@ class BaseGlassDialog(ctk.CTkToplevel):
     def destroy(self):
         set_active_display_scale(getattr(self, "_prev_display_scale", 1.0))
         self._unregister_from_modal_stack()
+        self._active_bg_tasks = 0
+        poll_id = getattr(self, "_action_poll_id", None)
+        if poll_id is not None:
+            try:
+                self.after_cancel(poll_id)
+            except Exception:
+                pass
+            self._action_poll_id = None
         for after_id in getattr(self, "_pending_afters", []):
             try:
                 self.after_cancel(after_id)
@@ -152,6 +165,55 @@ class BaseGlassDialog(ctk.CTkToplevel):
         self._pending_afters = []
         try:
             super().destroy()
+        except Exception:
+            pass
+
+    def start_bg_task(self):
+        """Debe llamarse en el hilo principal antes de iniciar un hilo secundario."""
+        self._active_bg_tasks += 1
+        self._ensure_action_queue_polling()
+
+    def enqueue_ui_action(self, callback):
+        """Encola una acción para ejecutar de forma thread-safe en el hilo principal."""
+        self._action_queue.put(callback)
+
+    def finish_bg_task(self, callback=None):
+        """Llamado desde un hilo secundario al terminar: encola callback opcional y libera la tarea."""
+        def _done():
+            self._active_bg_tasks = max(0, getattr(self, "_active_bg_tasks", 1) - 1)
+            if callback:
+                callback()
+        self._action_queue.put(_done)
+
+    def _ensure_action_queue_polling(self):
+        if getattr(self, "_action_poll_id", None) is not None:
+            return
+        try:
+            if self.winfo_exists():
+                self._action_poll_id = self.after(40, self._poll_action_queue)
+        except Exception:
+            self._action_poll_id = None
+
+    def _poll_action_queue(self):
+        self._action_poll_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        while True:
+            try:
+                fn = self._action_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                if self.winfo_exists():
+                    fn()
+            except Exception:
+                pass
+        try:
+            if self.winfo_exists() and (self._active_bg_tasks > 0 or not self._action_queue.empty()):
+                self._action_poll_id = self.after(40, self._poll_action_queue)
         except Exception:
             pass
 

@@ -588,20 +588,3 @@ class GameLibraryService:
                 if g_name.startswith(ch):
                     return idx
         return None
-
-    def resolve_missing_covers_async(self, on_cover_resolved=None) -> None:
-        """Resuelve en segundo plano carátulas para juegos que carecen de arte sin bloquear la interfaz."""
-        import threading
-        def _worker():
-            for g in list(self.games):
-                cov = g.get("cover")
-                if not cov or not os.path.isfile(cov):
-                    new_cov = resolve_game_cover(g)
-                    if new_cov and os.path.isfile(new_cov):
-                        g["cover"] = new_cov
-                        if on_cover_resolved:
-                            try:
-                                on_cover_resolved(g)
-                            except Exception:
-                                pass
-        threading.Thread(target=_worker, daemon=True).start()

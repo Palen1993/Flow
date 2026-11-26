@@ -5,6 +5,7 @@ import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import core.audio_service as audio_mod
 from core.audio_service import (
     get_master_volume,
     set_master_volume,
@@ -19,6 +20,18 @@ from core.active_game_tracker import (
 )
 
 class TestInGameOverlayAndAudio(unittest.TestCase):
+    def setUp(self):
+        self._orig_sim_vol = audio_mod._simulated_volume
+        self._orig_sim_muted = audio_mod._simulated_muted
+        audio_mod._simulated_volume = 70
+        audio_mod._simulated_muted = False
+        self._win_patch = mock.patch("core.audio_service.is_windows", return_value=False)
+        self._win_patch.start()
+
+    def tearDown(self):
+        self._win_patch.stop()
+        audio_mod._simulated_volume = self._orig_sim_vol
+        audio_mod._simulated_muted = self._orig_sim_muted
     def test_audio_service_volume_and_mute(self):
         # Establecer volumen al 80%
         vol = set_master_volume(80)

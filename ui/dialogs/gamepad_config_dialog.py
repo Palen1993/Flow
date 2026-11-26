@@ -282,7 +282,7 @@ class GamepadConfigDialog(BaseGlassDialog):
             "• ⚙️ Botón Start / Options: Alternar Modo Pequeño Transparente / Pantalla Completa\n"
             "• 🔲 Botón Select / Back / Share: Minimizar y restaurar/maximizar el lanzador\n"
             "• 🟡 Botón Y / △ (Triángulo): Cerrar el lanzador (con diálogo de confirmación)\n"
-            "• 🎮 Botones LB / RB (L1 / R1): Saltar 5 carátulas hacia atrás o adelante\n"
+            "• 🎮 Botones LB / RB (L1 / R1): Cambiar de estantería / colección activa\n"
             "• 🚨 Emergencia (Back + Start sostenidos 2.5s): Cerrar juego colgado y volver al menú"
         )
         ctk.CTkLabel(

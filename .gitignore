@@ -34,6 +34,8 @@ cloud_sync.json
 achievements_config.json
 achievements_cache.json
 collections_config.json
+emulators_config.json
+backups/
 save_backups/
 *.lnk
 .portable

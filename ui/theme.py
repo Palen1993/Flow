@@ -436,3 +436,9 @@ def apply_gamepad_focus(widget, is_focused: bool, role: str = "secondary"):
                 border_width=1
             )
 
+
+def setup_customtkinter_theme():
+    """Configura el tema oscuro estándar de CustomTkinter para GameFlow."""
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("blue")
+

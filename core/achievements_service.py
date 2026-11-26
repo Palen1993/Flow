@@ -18,6 +18,7 @@ import sys
 import json
 import time
 import re
+import threading
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -38,7 +39,7 @@ except Exception:
         return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     def save_json_atomic(filepath: str, data: Any):
-        tmp = filepath + ".tmp"
+        tmp = f"{filepath}.tmp_{os.getpid()}_{threading.get_ident()}"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp, filepath)
@@ -52,6 +53,39 @@ except Exception:
 
 CONFIG_FILE = "achievements_config.json"
 CACHE_FILE = "achievements_cache.json"
+_CACHE_LOCK = threading.RLock()
+_SENSITIVE_QUERY_KEYS = {"key", "api_key", "apikey", "y", "token", "password", "passwd", "secret"}
+
+
+def _redact_url_secrets(url: str) -> str:
+    """Enmascara parámetros de credenciales (?key=, &y=, user:pass@) antes de escribir logs."""
+    try:
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        netloc = parsed.netloc
+        if "@" in netloc:
+            netloc = netloc.split("@", 1)[1]
+        query = parsed.query
+        if query:
+            q_pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+            masked = [
+                (k, "REDACTED" if k.lower() in _SENSITIVE_QUERY_KEYS else v)
+                for k, v in q_pairs
+            ]
+            query = urllib.parse.urlencode(masked)
+        return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, ""))
+    except Exception:
+        return "<redacted-url>"
+
+
+def _update_cache_entry_atomic(cache_key: str, entry_data: Dict[str, Any]):
+    """Recarga caché bajo lock para no perder entradas guardadas concurrentemente."""
+    with _CACHE_LOCK:
+        latest = _load_cache()
+        latest[cache_key] = {
+            "cached_at": time.time(),
+            "data": entry_data,
+        }
+        _save_cache(latest)
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "steam_api_key": "",
@@ -333,7 +367,7 @@ def _http_get_json(url: str, timeout: int = 8) -> Optional[Dict[str, Any]]:
                 raw = resp.read().decode("utf-8", errors="replace")
                 return json.loads(raw)
     except Exception as e:
-        logger.debug(f"HTTP GET error ({url}): {e}")
+        logger.debug(f"HTTP GET error ({_redact_url_secrets(url)}): {e}")
     return None
 
 
@@ -517,13 +551,9 @@ def fetch_steam_achievements(
         "achievements": achievements_list
     }
 
-    # Guardar en caché si se obtuvieron logros
+    # Guardar en caché si se obtuvieron logros (fusión atómica bajo lock)
     if achievements_list:
-        cache[cache_key] = {
-            "cached_at": time.time(),
-            "data": result
-        }
-        _save_cache(cache)
+        _update_cache_entry_atomic(cache_key, result)
 
     return result
 
@@ -654,11 +684,7 @@ def fetch_retroachievements(
     }
 
     if achievements_list:
-        cache[cache_key] = {
-            "cached_at": time.time(),
-            "data": result
-        }
-        _save_cache(cache)
+        _update_cache_entry_atomic(cache_key, result)
 
     return result
 

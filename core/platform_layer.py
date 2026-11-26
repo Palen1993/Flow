@@ -34,6 +34,7 @@ def is_macos() -> bool:
 
 class _Win32ConShim:
     """Constantes comunes de la API de Windows."""
+    SW_SHOWNORMAL = 1
     SW_SHOWMINIMIZED = 2
     SW_RESTORE = 9
     GWL_STYLE = -16
@@ -120,8 +121,20 @@ class _Win32GuiShim:
         return ""
 
     @staticmethod
+    def IsWindow(hwnd):
+        return False
+
+    @staticmethod
     def IsWindowVisible(hwnd):
         return False
+
+    @staticmethod
+    def GetWindowRect(hwnd):
+        return (0, 0, 1920, 1080)
+
+    @staticmethod
+    def GetClassName(hwnd):
+        return ""
 
 
 class _Win32ApiShim:
@@ -226,6 +239,10 @@ class _WinRegShim:
     @classmethod
     def OpenKey(cls, key, subkey, reserved=0, access=0):
         return cls._KeyContext()
+
+    @classmethod
+    def CloseKey(cls, key):
+        pass
 
     @classmethod
     def CreateKey(cls, key, subkey):

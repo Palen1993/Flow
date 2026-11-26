@@ -2232,8 +2232,8 @@ class CoverFlowCanvas(tk.Canvas):
             if cache_sig is not None:
                 c_key = (cache_sig, id(hud_img), rx0, ry0, rx1, ry1, blur_radius)
                 cached = self._hud_blur_cache.get(c_key)
-                if cached is not None:
-                    comp_patch, g_mask = cached
+                if cached is not None and cached[0] is hud_img:
+                    _, comp_patch, g_mask = cached
                     bg.paste(comp_patch, (rx0, ry0), g_mask)
                     return
 
@@ -2258,12 +2258,14 @@ class CoverFlowCanvas(tk.Canvas):
             hc = hud_img.crop((rx0 - x, ry0 - y, rx1 - x, ry1 - y))
             is_full_hc = (rx0 == x and ry0 == y and rx1 == x + hw and ry1 == y + hh)
             if is_full_hc:
-                glass_mask = self._hud_glass_mask_cache.get(id(hud_img))
-                if glass_mask is None or glass_mask.size != hud_img.size:
+                cached_m = self._hud_glass_mask_cache.get(id(hud_img))
+                if cached_m is not None and cached_m[0] is hud_img and cached_m[1].size == hud_img.size:
+                    glass_mask = cached_m[1]
+                else:
                     glass_mask = hud_img.getchannel("A").point(_GLASS_BLUR_MASK_LUT)
                     if len(self._hud_glass_mask_cache) >= 32:
                         self._hud_glass_mask_cache.clear()
-                    self._hud_glass_mask_cache[id(hud_img)] = glass_mask
+                    self._hud_glass_mask_cache[id(hud_img)] = (hud_img, glass_mask)
             else:
                 glass_mask = hc.getchannel("A").point(_GLASS_BLUR_MASK_LUT)
 
@@ -2272,7 +2274,7 @@ class CoverFlowCanvas(tk.Canvas):
                 comp_patch.paste(hc, (0, 0), hc)
                 if len(self._hud_blur_cache) >= 24:
                     self._hud_blur_cache.clear()
-                self._hud_blur_cache[c_key] = (comp_patch, glass_mask)
+                self._hud_blur_cache[c_key] = (hud_img, comp_patch, glass_mask)
                 bg.paste(comp_patch, (rx0, ry0), glass_mask)
                 return
 

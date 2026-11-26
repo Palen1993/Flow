@@ -232,7 +232,7 @@ def save_games_data(games: List[Dict[str, Any]], merge_existing_playtime: bool =
     Si merge_existing_playtime=True, preserva de forma segura los tiempos de juego y última sesión
     guardados en disco por el centinela en segundo plano.
     """
-    tmp_file = f"{CONFIG_FILE}.tmp"
+    tmp_file = f"{CONFIG_FILE}.tmp_{os.getpid()}_{threading.get_ident()}"
     bak_file = f"{CONFIG_FILE}.bak"
 
     with config_lock():
@@ -282,18 +282,21 @@ def save_games_data(games: List[Dict[str, Any]], merge_existing_playtime: bool =
                             # Preservar fecha de alta si existe en disco
                             if match.get("date_added") and not g.get("date_added"):
                                 g["date_added"] = match["date_added"]
-                            # Preservar metas y notas si están en disco y no en memoria
-                            if match.get("goals") and not g.get("goals"):
+                            # Preservar metas y notas solo si la clave falta en memoria (no si se vaciaron explícitamente)
+                            if "goals" not in g and match.get("goals"):
                                 g["goals"] = match["goals"]
-                            if match.get("notes") and not g.get("notes"):
+                            if "notes" not in g and match.get("notes"):
                                 g["notes"] = match["notes"]
-                            # Preservar ruta de guardado personalizada y último backup
-                            if match.get("save_path") and not g.get("save_path"):
+                            # Preservar ruta de guardado personalizada y modo de rendimiento si la clave falta en memoria
+                            if "save_path" not in g and match.get("save_path"):
                                 g["save_path"] = match["save_path"]
-                            if match.get("last_backup") and not g.get("last_backup"):
-                                g["last_backup"] = match["last_backup"]
-                            if match.get("performance_mode") and not g.get("performance_mode"):
+                            if "performance_mode" not in g and match.get("performance_mode"):
                                 g["performance_mode"] = match["performance_mode"]
+                            # Preservar el timestamp de último backup más reciente (similar a last_played)
+                            disk_backup = match.get("last_backup")
+                            mem_backup = g.get("last_backup")
+                            if disk_backup and (not mem_backup or str(disk_backup) > str(mem_backup)):
+                                g["last_backup"] = disk_backup
             except Exception as e:
                 _get_logger().warning(f"Aviso en merge de playtime: {e}")
 
@@ -347,7 +350,13 @@ def save_json_atomic(filepath: str, data: Any, indent: int = 2) -> bool:
                 pass
         return False
 
-def record_game_session(game_path_or_exe: str, elapsed_seconds: float, exe_base: str = "", increment_play_count: bool = True) -> bool:
+def record_game_session(
+    game_path_or_exe: str,
+    elapsed_seconds: float,
+    exe_base: str = "",
+    increment_play_count: bool = True,
+    wait_for_backup: bool = False
+) -> bool:
     """
     Registra atómicamente el tiempo de juego transcurrido, fecha de última sesión,
     conteo de partidas e historial diario en games.json, y dispara el auto-backup de partidas.
@@ -357,6 +366,9 @@ def record_game_session(game_path_or_exe: str, elapsed_seconds: float, exe_base:
         return False
     if elapsed_seconds < 10.0:
         return False
+
+    ok = False
+    matched_game_snapshot: Optional[Dict[str, Any]] = None
 
     with config_lock():
         games = load_games_data()
@@ -410,13 +422,16 @@ def record_game_session(game_path_or_exe: str, elapsed_seconds: float, exe_base:
         if updated:
             ok = save_games_data(games, merge_existing_playtime=False)
             if ok and matched_game:
-                try:
-                    from core.save_backup_service import run_auto_save_backup_async
-                    run_auto_save_backup_async(matched_game)
-                except Exception:
-                    pass
-            return ok
-        return False
+                matched_game_snapshot = dict(matched_game)
+
+    # Ejecutar auto-backup FUERA de config_lock() para evitar deadlocks re-entrantes (p. ej. fcntl.flock en Linux)
+    if ok and matched_game_snapshot:
+        try:
+            from core.save_backup_service import run_auto_save_backup_async
+            run_auto_save_backup_async(matched_game_snapshot, wait=wait_for_backup)
+        except Exception:
+            pass
+    return ok
 
 def increment_game_launch_count_atomic(game_path_or_name: str) -> bool:
     """Incrementa atómicamente el contador de partidas iniciadas al lanzar un juego."""

@@ -14,8 +14,12 @@ from ui.dialogs import (
     AddEditGameDialog, ConfirmExitDialog, ControllerInfoDialog,
     CoverPickerDialog, ExternalImportDialog, GamepadConfigDialog,
     GlassFolderBrowserDialog, GlassMessageBox, OnScreenKeyboardDialog,
-    ScanResultsDialog, SelectGameToEditDialog
+    ScanResultsDialog, SelectGameToEditDialog,
+    BatchSteamGridDBDialog, CollectionsFilterDialog, CloudSyncDialog,
+    GameStatsDialog, PerformanceProfileDialog, SaveBackupDialog,
+    AchievementsDialog, KioskDialog, InGameOverlayDialog
 )
+from ui.dialogs.achievements_dialog import AchievementsSettingsDialog, LinkGameIdDialog
 
 _windll = getattr(ctypes, "windll", None)
 user32 = _windll.user32 if _windll else None
@@ -153,6 +157,36 @@ class TestMegaAuditDeepCheck(unittest.TestCase):
         dlg12 = FloatingGlassDropdown(self.root, anchor_widget=self.root.btn_menu, values=["A", "B"])
         self._check_window_styles(dlg12, "FloatingGlassDropdown")
         dlg12.destroy()
+
+    def test_01b_recent_11_modals_have_taskbar_protection(self):
+        """M8: Verifica WS_EX_TOOLWINDOW/overrideredirect/transparencia en los 11 modales recientes."""
+        import time
+        self.root.update()
+        time.sleep(0.08)
+        self.root.update()
+        sample_game = {"name": "Audit Test Game", "path": "C:/Games/audit_test.exe"}
+
+        with patch("core.audio_service.is_windows", return_value=False), \
+             patch("core.power_service.is_windows", return_value=False), \
+             patch("core.active_game_tracker.get_running_game", return_value=sample_game), \
+             patch.object(AchievementsDialog, "_load_data", lambda s, force_refresh=False: None):
+            recent_dialogs = [
+                ("BatchSteamGridDBDialog", lambda: BatchSteamGridDBDialog(self.root, games=[])),
+                ("CollectionsFilterDialog", lambda: CollectionsFilterDialog(self.root, all_games=[])),
+                ("CloudSyncDialog", lambda: CloudSyncDialog(self.root, games=[])),
+                ("GameStatsDialog", lambda: GameStatsDialog(self.root, sample_game)),
+                ("PerformanceProfileDialog", lambda: PerformanceProfileDialog(self.root, sample_game)),
+                ("SaveBackupDialog", lambda: SaveBackupDialog(self.root, sample_game)),
+                ("AchievementsDialog", lambda: AchievementsDialog(self.root, sample_game)),
+                ("AchievementsSettingsDialog", lambda: AchievementsSettingsDialog(self.root)),
+                ("LinkGameIdDialog", lambda: LinkGameIdDialog(self.root, sample_game)),
+                ("KioskDialog", lambda: KioskDialog(self.root)),
+                ("InGameOverlayDialog", lambda: InGameOverlayDialog(self.root)),
+            ]
+            for name, factory in recent_dialogs:
+                dlg = factory()
+                self._check_window_styles(dlg, name)
+                dlg.destroy()
 
     def test_02_single_instance_guards_in_app(self):
         # Probar que invocar dos veces open_add_dialog no crea 2 instancias

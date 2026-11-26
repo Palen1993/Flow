@@ -33,7 +33,7 @@ def main():
             blocked.append(f)
         elif f_norm.startswith(("covers/", "wallpapers/")) and not f_norm.endswith(".gitkeep"):
             blocked.append(f)
-        elif f_norm.startswith(("save_backups/", ".cache/")):
+        elif f_norm.startswith(("backups/", "save_backups/", ".cache/")):
             blocked.append(f)
         elif f_norm.endswith((".log", ".bak", ".lnk", ".tmp")):
             blocked.append(f)

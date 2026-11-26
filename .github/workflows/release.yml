@@ -28,6 +28,11 @@ jobs:
         pip install -r requirements.txt
         pip install pyinstaller
 
+    - name: Verify Git Privacy & Run Full Test Suite
+      run: |
+        python scripts/verify_clean_git.py
+        python tests/run_all_tests.py
+
     - name: Build Portable Executable and Zip Package
       run: |
         python build.py

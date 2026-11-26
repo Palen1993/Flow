@@ -133,7 +133,21 @@ def _generate_wav_file(path: str, samples: list, sample_rate: int = 44100):
 
 def ensure_sound_assets(force_regenerate: bool = False):
     """Crea o actualiza los archivos de sonido en assets/sounds con tonos acústicos cálidos sin pitidos."""
-    os.makedirs(SOUNDS_DIR, exist_ok=True)
+    global SOUNDS_DIR
+    try:
+        os.makedirs(SOUNDS_DIR, exist_ok=True)
+        _test_probe = os.path.join(SOUNDS_DIR, f".write_test_{os.getpid()}.tmp")
+        with open(_test_probe, "wb") as _f:
+            _f.write(b"1")
+        os.remove(_test_probe)
+    except OSError:
+        try:
+            from core.config import get_storage_dir
+            fallback_dir = os.path.join(get_storage_dir(), "assets", "sounds")
+            os.makedirs(fallback_dir, exist_ok=True)
+            SOUNDS_DIR = fallback_dir
+        except Exception:
+            return
     click_path = os.path.join(SOUNDS_DIR, "click.wav")
     launch_path = os.path.join(SOUNDS_DIR, "launch.wav")
     menu_path = os.path.join(SOUNDS_DIR, "menu.wav")
@@ -206,6 +220,7 @@ def play_feedback_sound(name: str):
     sound_file = os.path.join(SOUNDS_DIR, f"{name}.wav")
     if not os.path.isfile(sound_file):
         ensure_sound_assets()
+        sound_file = os.path.join(SOUNDS_DIR, f"{name}.wav")
 
     if os.path.isfile(sound_file) and winsound:
         try:

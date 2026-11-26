@@ -188,18 +188,24 @@ def fetch_steamgriddb_best_assets(
                     break
 
             hero_url = None
+            hero_size = None
             for h in heroes:
                 hw = h.get("width", 1920)
                 hh = h.get("height", 620)
                 if hw > hh and h.get("url"):
                     hero_url = h["url"]
+                    try:
+                        hero_size = (int(hw), int(hh))
+                    except Exception:
+                        hero_size = (1920, 620)
                     break
 
             return {
                 "game_id": game_id,
                 "matched_name": matched_title,
                 "grid_url": grid_url,
-                "hero_url": hero_url
+                "hero_url": hero_url,
+                "hero_size": hero_size
             }
     except Exception:
         return None

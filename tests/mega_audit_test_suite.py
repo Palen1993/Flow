@@ -220,15 +220,19 @@ try:
         ControllerInfoDialog, GlassMessageBox, GlassFolderBrowserDialog,
         OnScreenKeyboardDialog, ExternalImportDialog,
         SaveBackupDialog, GameStatsDialog, PerformanceDialog, CloudSyncDialog,
-        AchievementsDialog, CollectionsFilterDialog, KioskDialog
+        AchievementsDialog, CollectionsFilterDialog, KioskDialog,
+        BatchSteamGridDBDialog, InGameOverlayDialog
     )
+    from ui.dialogs.achievements_dialog import AchievementsSettingsDialog, LinkGameIdDialog
     for dlg_cls in (
         AddEditGameDialog, ConfirmExitDialog, CoverPickerDialog,
         GamepadConfigDialog, ScanResultsDialog, SelectGameToEditDialog,
         ControllerInfoDialog, GlassMessageBox, GlassFolderBrowserDialog,
         OnScreenKeyboardDialog, ExternalImportDialog,
         SaveBackupDialog, GameStatsDialog, PerformanceDialog, CloudSyncDialog,
-        AchievementsDialog, CollectionsFilterDialog, KioskDialog,
+        AchievementsDialog, AchievementsSettingsDialog, LinkGameIdDialog,
+        CollectionsFilterDialog, KioskDialog,
+        BatchSteamGridDBDialog, InGameOverlayDialog,
         FloatingGlassDropdown, FloatingGlassMenu
     ):
         assert hasattr(dlg_cls, "handle_gamepad_input"), f"{dlg_cls.__name__} no implementa handle_gamepad_input"
@@ -282,6 +286,8 @@ if errors:
     print(f"❌ LA AUDITORÍA ENCONTRÓ {len(errors)} ERROR(ES):")
     for err in errors:
         print(f"   • {err}")
+    print("=" * 65)
+    sys.exit(1)
 else:
     print("✅ TODAS LAS PRUEBAS DE LA MEGA AUDITORÍA PASARON AL 100% CON ÉXITO")
-print("=" * 65)
+    print("=" * 65)

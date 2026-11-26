@@ -35,7 +35,7 @@ from ui.theme import (
     COLOR_STATUS_SUCCESS, COLOR_STATUS_DANGER, COLOR_STATUS_WARNING,
     COLOR_TEXT_MAIN, COLOR_TEXT_WHITE, COLOR_TEXT_BRIGHT, COLOR_TEXT_MUTED,
     COLOR_TEXT_MUTED_LIGHT, COLOR_TEXT_DIM,
-    font_button, font_body, font_title, scroll_to_widget
+    font_button, font_body, font_title, scroll_to_widget, apply_gamepad_focus
 )
 
 
@@ -274,11 +274,16 @@ class AchievementsDialog(BaseGlassDialog):
             return
         self.is_loading = True
         self.btn_refresh.configure(text="⏳ Cargando...")
+        self.start_bg_task()
 
         def _worker():
-            data = get_game_achievements(self.game, force_refresh=force_refresh)
-            if self.winfo_exists():
-                self.after(0, lambda: self._on_data_loaded(data))
+            data: Dict[str, Any] = {}
+            try:
+                data = get_game_achievements(self.game, force_refresh=force_refresh)
+            except Exception:
+                data = {}
+            finally:
+                self.finish_bg_task(lambda d=data: self._on_data_loaded(d))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -743,7 +748,7 @@ class AchievementsSettingsDialog(BaseGlassDialog):
         # Botón Autodetección SteamID
         btn_autodetect = ctk.CTkButton(
             scroll,
-            text="🔍 Autodetectar SteamID desde Windows",
+            text="🔍 Autodetectar SteamID desde Windows (Y)",
             height=30,
             corner_radius=9,
             font=font_button(11),
@@ -840,6 +845,21 @@ class AchievementsSettingsDialog(BaseGlassDialog):
         )
         btn_save.pack(side="right")
 
+        self._focusable_entries = [self.ent_steamid, self.ent_steamkey, self.ent_ra_user, self.ent_ra_key]
+        self._focus_idx = 0
+        self._update_entry_focus()
+
+    def _update_entry_focus(self):
+        entries = getattr(self, "_focusable_entries", [])
+        if not entries:
+            return
+        self._focus_idx = max(0, min(len(entries) - 1, int(getattr(self, "_focus_idx", 0))))
+        for i, ent in enumerate(entries):
+            try:
+                apply_gamepad_focus(ent, i == self._focus_idx, role="entry")
+            except Exception:
+                pass
+
     def _autodetect_steam(self):
         prof = detect_local_steam_profile()
         sid = prof.get("steam_id64", "")
@@ -855,12 +875,15 @@ class AchievementsSettingsDialog(BaseGlassDialog):
             show_warning("Steam", "No se encontró ninguna sesión reciente de Steam en este equipo.", parent=self)
 
     def _prompt_keyboard(self):
-        target_entry = self.ent_steamid
+        entries = getattr(self, "_focusable_entries", [self.ent_steamid, self.ent_steamkey, self.ent_ra_user, self.ent_ra_key])
+        idx = max(0, min(len(entries) - 1, int(getattr(self, "_focus_idx", 0))))
+        target_entry = entries[idx]
         focused = self.focus_get()
-        for ent in (self.ent_steamid, self.ent_steamkey, self.ent_ra_user, self.ent_ra_key):
+        for i, ent in enumerate(entries):
             try:
                 if focused is ent or (focused is not None and str(focused).startswith(str(ent))):
                     target_entry = ent
+                    self._focus_idx = i
                     break
             except Exception:
                 pass
@@ -870,11 +893,13 @@ class AchievementsSettingsDialog(BaseGlassDialog):
                 target_entry.delete(0, "end")
                 target_entry.insert(0, val)
 
+        family = getattr(self.parent, "_current_controller_family", "xbox")
         prompt_on_screen_keyboard(
             self,
             title="Entrada de Texto",
             initial_text=target_entry.get(),
-            on_confirm=_on_osk_done
+            on_confirm=_on_osk_done,
+            family=family,
         )
 
     def _save(self):
@@ -894,6 +919,20 @@ class AchievementsSettingsDialog(BaseGlassDialog):
         action = AchievementsDialog._extract_gamepad_action(action_or_inputs, prev_inputs)
         if not action:
             return False
+        if action in ("up", "dpad_up"):
+            entries = getattr(self, "_focusable_entries", [])
+            if entries and getattr(self, "_focus_idx", 0) > 0:
+                self._focus_idx -= 1
+                self._update_entry_focus()
+                feedback_click()
+            return True
+        if action in ("down", "dpad_down"):
+            entries = getattr(self, "_focusable_entries", [])
+            if entries and getattr(self, "_focus_idx", 0) < len(entries) - 1:
+                self._focus_idx += 1
+                self._update_entry_focus()
+                feedback_click()
+            return True
         if action in ("a_button", "select"):
             self._save()
             return True
@@ -902,6 +941,9 @@ class AchievementsSettingsDialog(BaseGlassDialog):
             return True
         if action in ("x_button", "osk"):
             self._prompt_keyboard()
+            return True
+        if action in ("y_button", "autodetect"):
+            self._autodetect_steam()
             return True
         return False
 
@@ -999,6 +1041,49 @@ class LinkGameIdDialog(BaseGlassDialog):
         )
         btn_save.pack(side="right")
 
+        self._focusable_entries = [self.ent_steam, self.ent_ra]
+        self._focus_idx = 0
+        self._update_entry_focus()
+
+    def _update_entry_focus(self):
+        entries = getattr(self, "_focusable_entries", [])
+        if not entries:
+            return
+        self._focus_idx = max(0, min(len(entries) - 1, int(getattr(self, "_focus_idx", 0))))
+        for i, ent in enumerate(entries):
+            try:
+                apply_gamepad_focus(ent, i == self._focus_idx, role="entry")
+            except Exception:
+                pass
+
+    def _prompt_keyboard(self):
+        entries = getattr(self, "_focusable_entries", [self.ent_steam, self.ent_ra])
+        idx = max(0, min(len(entries) - 1, int(getattr(self, "_focus_idx", 0))))
+        target_entry = entries[idx]
+        focused = self.focus_get()
+        for i, ent in enumerate(entries):
+            try:
+                if focused is ent or (focused is not None and str(focused).startswith(str(ent))):
+                    target_entry = ent
+                    self._focus_idx = i
+                    break
+            except Exception:
+                pass
+
+        def _on_osk_done(val: str):
+            if val is not None and self.winfo_exists():
+                target_entry.delete(0, "end")
+                target_entry.insert(0, val)
+
+        family = getattr(self.parent, "_current_controller_family", "xbox")
+        prompt_on_screen_keyboard(
+            self,
+            title="Editar ID de Juego",
+            initial_text=target_entry.get(),
+            on_confirm=_on_osk_done,
+            family=family,
+        )
+
     def _save(self):
         s_val = self.ent_steam.get().strip()
         ra_val = self.ent_ra.get().strip()
@@ -1031,6 +1116,23 @@ class LinkGameIdDialog(BaseGlassDialog):
         action = AchievementsDialog._extract_gamepad_action(action_or_inputs, prev_inputs)
         if not action:
             return False
+        if action in ("up", "dpad_up"):
+            entries = getattr(self, "_focusable_entries", [])
+            if entries and getattr(self, "_focus_idx", 0) > 0:
+                self._focus_idx -= 1
+                self._update_entry_focus()
+                feedback_click()
+            return True
+        if action in ("down", "dpad_down"):
+            entries = getattr(self, "_focusable_entries", [])
+            if entries and getattr(self, "_focus_idx", 0) < len(entries) - 1:
+                self._focus_idx += 1
+                self._update_entry_focus()
+                feedback_click()
+            return True
+        if action in ("x_button", "osk"):
+            self._prompt_keyboard()
+            return True
         if action in ("a_button", "select"):
             self._save()
             return True

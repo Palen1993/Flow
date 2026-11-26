@@ -2,6 +2,7 @@ import os
 import sys
 import re
 import json
+import threading
 import urllib.request
 import urllib.parse
 from typing import Optional, Dict, Any, List, Tuple
@@ -470,7 +471,7 @@ def download_and_save_cover(
                                 crop_offset=crop_offset
                             )
                             os.makedirs(os.path.dirname(os.path.abspath(target_file_path)), exist_ok=True)
-                            tmp_out = f"{target_file_path}.tmp"
+                            tmp_out = f"{target_file_path}.tmp_{os.getpid()}_{threading.get_ident()}"
                             converted.save(tmp_out, "PNG", compress_level=1)
                         os.replace(tmp_out, target_file_path)
                         return True
@@ -702,6 +703,7 @@ def search_wallpaper_candidates(raw_query: str, max_results: int = 24) -> List[D
                     "name": assets.get("matched_name", primary_term),
                     "poster_url": assets["hero_url"],
                     "thumb_url": assets["hero_url"],
+                    "orig_size": assets.get("hero_size") or (1920, 620),
                     "is_square": False,
                     "is_vertical": False,
                     "is_widescreen": True,
@@ -797,7 +799,7 @@ def download_and_save_wallpaper(
                                 crop_offset=crop_offset
                             )
                             os.makedirs(os.path.dirname(os.path.abspath(target_file_path)), exist_ok=True)
-                            tmp_out = f"{target_file_path}.tmp"
+                            tmp_out = f"{target_file_path}.tmp_{os.getpid()}_{threading.get_ident()}"
                             converted.save(tmp_out, "PNG", compress_level=1)
                         os.replace(tmp_out, target_file_path)
                         return True

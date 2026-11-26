@@ -25,6 +25,7 @@ import shutil
 import base64
 import urllib.request
 import urllib.error
+import urllib.parse
 import xml.etree.ElementTree as ET
 import threading
 from datetime import datetime
@@ -42,6 +43,29 @@ from core.save_backup_service import get_game_backup_directory, format_bytes_siz
 
 
 CLOUD_SYNC_CONFIG_FILE = os.path.join(get_storage_dir(), "cloud_sync.json")
+_CLOUD_CFG_LOCK = threading.RLock()
+_MAX_PROPFIND_BYTES = 5 * 1024 * 1024
+_SENSITIVE_QUERY_KEYS = {"key", "api_key", "apikey", "y", "token", "password", "passwd", "secret", "sig"}
+
+
+def _sanitize_url_for_log(url: str) -> str:
+    """Elimina credenciales user:pass@ y parámetros secretos de query antes de registrar una URL en logs."""
+    try:
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        netloc = parsed.netloc
+        if "@" in netloc:
+            netloc = netloc.split("@", 1)[1]
+        query = parsed.query
+        if query:
+            q_pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+            masked = [
+                (k, "REDACTED" if k.lower() in _SENSITIVE_QUERY_KEYS else v)
+                for k, v in q_pairs
+            ]
+            query = urllib.parse.urlencode(masked)
+        return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, ""))
+    except Exception:
+        return "<redacted-url>"
 
 # Proveedores compatibles
 PROVIDER_ONEDRIVE = "onedrive"
@@ -290,7 +314,7 @@ class WebDAVClient:
                 if he.code in (405, 301, 409):
                     continue
                 elif he.code not in (201, 200):
-                    logger.debug(f"MKCOL para {url} devolvió HTTP {he.code}")
+                    logger.debug(f"MKCOL para {_sanitize_url_for_log(url)} devolvió HTTP {he.code}")
             except Exception as e:
                 logger.debug(f"Aviso creando carpeta WebDAV '{curr}': {e}")
         return True
@@ -320,7 +344,7 @@ class WebDAVClient:
                     return True, "Subida completada con éxito."
                 return False, f"Respuesta inesperada al subir: HTTP {code}"
         except Exception as e:
-            logger.error(f"Error subiendo archivo WebDAV a {url}: {e}")
+            logger.error(f"Error subiendo archivo WebDAV a {_sanitize_url_for_log(url)}: {e}")
             return False, str(e)
 
     def download_file(self, remote_relative_path: str, local_dest_path: str) -> Tuple[bool, str]:
@@ -329,7 +353,7 @@ class WebDAVClient:
         headers = self._get_auth_header()
 
         os.makedirs(os.path.dirname(local_dest_path), exist_ok=True)
-        tmp_dest = local_dest_path + f".tmp_{int(time.time()*1000)}"
+        tmp_dest = local_dest_path + f".tmp_{os.getpid()}_{threading.get_ident()}_{int(time.time()*1000)}"
 
         try:
             req = urllib.request.Request(url, headers=headers, method="GET")
@@ -344,7 +368,7 @@ class WebDAVClient:
                     os.remove(tmp_dest)
                 except Exception:
                     pass
-            logger.error(f"Error descargando archivo WebDAV desde {url}: {e}")
+            logger.error(f"Error descargando archivo WebDAV desde {_sanitize_url_for_log(url)}: {e}")
             return False, str(e)
 
     def list_files(self, remote_relative_dir: str) -> List[Dict[str, Any]]:
@@ -372,7 +396,16 @@ class WebDAVClient:
         try:
             req = urllib.request.Request(url, data=propfind_xml, headers=headers, method="PROPFIND")
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                xml_content = resp.read()
+                xml_content = resp.read(_MAX_PROPFIND_BYTES + 1)
+
+            if len(xml_content) > _MAX_PROPFIND_BYTES:
+                logger.warning(f"Respuesta PROPFIND excede límite seguro ({_MAX_PROPFIND_BYTES} bytes) para {_sanitize_url_for_log(url)}")
+                return []
+
+            xml_head = xml_content[:4096].upper()
+            if b"<!DOCTYPE" in xml_head or b"<!ENTITY" in xml_head:
+                logger.warning(f"Respuesta XML PROPFIND rechazada por contener DTD/ENTITY en {_sanitize_url_for_log(url)}")
+                return []
 
             root = ET.fromstring(xml_content)
             # Manejar namespaces XML DAV:
@@ -534,18 +567,27 @@ def upload_backup_to_cloud(game: Dict[str, Any], zip_path: str, config: Optional
 
         if success:
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            synced_map = cfg.setdefault("synced_files", {})
-            synced_map[zip_name] = {
+            sync_entry = {
                 "game": game.get("name", "Juego"),
                 "synced_at": now_str,
                 "size_bytes": file_size,
                 "remote_ref": remote_ref,
                 "provider": target_info.get("provider")
             }
+            cfg.setdefault("synced_files", {})[zip_name] = sync_entry
             cfg["last_sync_time"] = now_str
             cfg["last_sync_status"] = "success"
             cfg["last_sync_error"] = ""
-            save_cloud_config(cfg)
+            with _CLOUD_CFG_LOCK:
+                if os.path.isfile(CLOUD_SYNC_CONFIG_FILE):
+                    fresh_cfg = load_cloud_config()
+                    fresh_cfg.setdefault("synced_files", {})[zip_name] = sync_entry
+                else:
+                    fresh_cfg = dict(cfg)
+                fresh_cfg["last_sync_time"] = now_str
+                fresh_cfg["last_sync_status"] = "success"
+                fresh_cfg["last_sync_error"] = ""
+                save_cloud_config(fresh_cfg)
             logger.info(f"Backup '{zip_name}' sincronizado con éxito en la nube ({target_info.get('provider')}).")
 
             return {
@@ -557,14 +599,22 @@ def upload_backup_to_cloud(game: Dict[str, Any], zip_path: str, config: Optional
         else:
             cfg["last_sync_status"] = "error"
             cfg["last_sync_error"] = msg
-            save_cloud_config(cfg)
+            with _CLOUD_CFG_LOCK:
+                fresh_cfg = load_cloud_config() if os.path.isfile(CLOUD_SYNC_CONFIG_FILE) else dict(cfg)
+                fresh_cfg["last_sync_status"] = "error"
+                fresh_cfg["last_sync_error"] = msg
+                save_cloud_config(fresh_cfg)
             return {"success": False, "error": msg}
 
     except Exception as e:
         logger.error(f"Excepción subiendo backup a la nube: {e}", exc_info=True)
         cfg["last_sync_status"] = "error"
         cfg["last_sync_error"] = str(e)
-        save_cloud_config(cfg)
+        with _CLOUD_CFG_LOCK:
+            fresh_cfg = load_cloud_config() if os.path.isfile(CLOUD_SYNC_CONFIG_FILE) else dict(cfg)
+            fresh_cfg["last_sync_status"] = "error"
+            fresh_cfg["last_sync_error"] = str(e)
+            save_cloud_config(fresh_cfg)
         return {"success": False, "error": str(e)}
 
 
@@ -637,11 +687,18 @@ def download_cloud_backup(
     local_backup_dir = get_game_backup_directory(game)
     os.makedirs(local_backup_dir, exist_ok=True)
 
-    zip_name = cloud_item.get("name")
-    if not zip_name:
-        return False, "Nombre de archivo no especificado."
+    raw_name = str(cloud_item.get("name") or "").strip()
+    zip_name = os.path.basename(raw_name.replace("\\", "/")).strip()
+    if not zip_name or zip_name in (".", "..") or not zip_name.lower().endswith(".zip") or zip_name != raw_name:
+        return False, "Nombre de archivo inválido o no permitido."
 
-    dest_local_path = os.path.join(local_backup_dir, zip_name)
+    abs_backup_dir = os.path.abspath(local_backup_dir)
+    dest_local_path = os.path.abspath(os.path.join(abs_backup_dir, zip_name))
+    try:
+        if os.path.commonpath([abs_backup_dir, dest_local_path]) != abs_backup_dir:
+            return False, "Ruta de destino fuera del directorio permitido."
+    except ValueError:
+        return False, "Ruta de destino inválida."
 
     try:
         if target_info.get("type") == "local_folder":
@@ -730,20 +787,35 @@ def sync_all_games(games: List[Dict[str, Any]], progress_cb: Optional[Callable[[
     }
 
 
-def maybe_auto_sync_backup(game: Dict[str, Any], zip_path: str) -> None:
+def maybe_auto_sync_backup(
+    game: Dict[str, Any],
+    zip_path: str,
+    wait: bool = False
+) -> Optional[threading.Thread]:
     """
     Función gancho (hook) invocada al crear un backup local. Si la auto-sincronización está activa,
-    despacha la subida a un hilo en segundo plano de forma no bloqueante.
+    sube el backup a la nube. Si wait=True (usado por sentinel_process antes de salir), ejecuta de
+    forma síncrona para que el proceso no mate el hilo daemon antes de completar la subida.
     """
     try:
         cfg = load_cloud_config()
         if cfg.get("enabled", False) and cfg.get("auto_sync_on_backup", True):
+            if wait:
+                try:
+                    upload_backup_to_cloud(game, zip_path, cfg)
+                except Exception as e:
+                    logger.warning(f"Error en auto-sync síncrono a la nube: {e}")
+                return None
+
             def _async_worker():
                 try:
                     upload_backup_to_cloud(game, zip_path, cfg)
                 except Exception as e:
                     logger.warning(f"Error en worker asíncrono de auto-sync a la nube: {e}")
 
-            threading.Thread(target=_async_worker, daemon=True).start()
+            t = threading.Thread(target=_async_worker, daemon=True)
+            t.start()
+            return t
     except Exception as e:
         logger.debug(f"Aviso en verificación de auto-sync en la nube: {e}")
+    return None

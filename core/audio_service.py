@@ -29,6 +29,31 @@ _endpoint_volume_ptr = None
 _com_initialized = False
 
 
+def _com_release(ptr) -> None:
+    """Invoca IUnknown::Release() (vtable[2]) sobre un puntero COM válido para evitar fugas."""
+    if not ptr or not getattr(ptr, "value", None):
+        return
+    try:
+        from ctypes import c_void_p, POINTER, c_ulong
+        vtbl = ctypes.cast(
+            ctypes.cast(ptr, POINTER(c_void_p)).contents,
+            POINTER(c_void_p)
+        )
+        release_proto = ctypes.WINFUNCTYPE(c_ulong, c_void_p)
+        release_fn = release_proto(vtbl[2])
+        release_fn(ptr)
+    except Exception:
+        pass
+
+
+def _reset_endpoint_volume() -> None:
+    """Libera el endpoint COM en caché para forzar re-adquisición ante cambio de dispositivo de audio."""
+    global _endpoint_volume_ptr
+    if _endpoint_volume_ptr is not None:
+        _com_release(_endpoint_volume_ptr)
+        _endpoint_volume_ptr = None
+
+
 def _init_windows_endpoint_volume():
     """Inicializa la interfaz COM IAudioEndpointVolume de Windows Core Audio mediante ctypes puro."""
     global _endpoint_volume_ptr, _com_initialized
@@ -42,6 +67,8 @@ def _init_windows_endpoint_volume():
     if not windll or not hasattr(windll, "ole32"):
         return None
 
+    enumerator = None
+    device = None
     try:
         from ctypes import wintypes, Structure, POINTER, c_float, c_long, c_void_p, byref
 
@@ -113,6 +140,9 @@ def _init_windows_endpoint_volume():
             return _endpoint_volume_ptr
     except Exception:
         pass
+    finally:
+        _com_release(device)
+        _com_release(enumerator)
     return None
 
 
@@ -126,8 +156,10 @@ def get_master_volume() -> Tuple[int, bool]:
     if not is_windows():
         return _simulated_volume, _simulated_muted
 
-    ep_vol = _init_windows_endpoint_volume()
-    if ep_vol:
+    for _attempt in range(2):
+        ep_vol = _init_windows_endpoint_volume()
+        if not ep_vol:
+            break
         try:
             from ctypes import c_void_p, POINTER, c_float, c_long, byref
             from ctypes import wintypes
@@ -146,15 +178,16 @@ def get_master_volume() -> Tuple[int, bool]:
             get_mute_proto = ctypes.WINFUNCTYPE(c_long, c_void_p, POINTER(wintypes.BOOL))
             get_mute = get_mute_proto(vol_vtable[14])
             cur_mute = wintypes.BOOL(False)
-            get_mute(ep_vol, byref(cur_mute))
+            hr_m = get_mute(ep_vol, byref(cur_mute))
 
-            if hr == 0:
+            if hr == 0 and hr_m == 0:
                 pct = max(0, min(100, int(round(cur_scalar.value * 100.0))))
                 _simulated_volume = pct
                 _simulated_muted = bool(cur_mute.value)
                 return pct, bool(cur_mute.value)
+            _reset_endpoint_volume()
         except Exception:
-            pass
+            _reset_endpoint_volume()
 
     return _simulated_volume, _simulated_muted
 
@@ -171,8 +204,10 @@ def set_master_volume(level: int) -> int:
     if not is_windows():
         return target_level
 
-    ep_vol = _init_windows_endpoint_volume()
-    if ep_vol:
+    for _attempt in range(2):
+        ep_vol = _init_windows_endpoint_volume()
+        if not ep_vol:
+            break
         try:
             from ctypes import c_void_p, POINTER, c_float, c_long, byref
             vol_vtable = ctypes.cast(
@@ -187,8 +222,9 @@ def set_master_volume(level: int) -> int:
             hr = set_scalar(ep_vol, scalar_val, None)
             if hr == 0:
                 return target_level
+            _reset_endpoint_volume()
         except Exception:
-            pass
+            _reset_endpoint_volume()
 
     # Respaldo mediante keybd_event si IAudioEndpointVolume no responde
     windll = getattr(ctypes, "windll", None)
@@ -219,8 +255,10 @@ def toggle_mute() -> bool:
         _simulated_muted = not _simulated_muted
         return _simulated_muted
 
-    ep_vol = _init_windows_endpoint_volume()
-    if ep_vol:
+    for _attempt in range(2):
+        ep_vol = _init_windows_endpoint_volume()
+        if not ep_vol:
+            break
         try:
             from ctypes import c_void_p, POINTER, c_long, byref
             from ctypes import wintypes
@@ -232,17 +270,18 @@ def toggle_mute() -> bool:
             get_mute_proto = ctypes.WINFUNCTYPE(c_long, c_void_p, POINTER(wintypes.BOOL))
             get_mute = get_mute_proto(vol_vtable[14])
             cur_mute = wintypes.BOOL(False)
-            get_mute(ep_vol, byref(cur_mute))
+            hr_g = get_mute(ep_vol, byref(cur_mute))
 
             new_mute = not bool(cur_mute.value)
             set_mute_proto = ctypes.WINFUNCTYPE(c_long, c_void_p, wintypes.BOOL, c_void_p)
             set_mute = set_mute_proto(vol_vtable[13])
-            hr = set_mute(ep_vol, wintypes.BOOL(new_mute), None)
-            if hr == 0:
+            hr_s = set_mute(ep_vol, wintypes.BOOL(new_mute), None)
+            if hr_g == 0 and hr_s == 0:
                 _simulated_muted = new_mute
                 return new_mute
+            _reset_endpoint_volume()
         except Exception:
-            pass
+            _reset_endpoint_volume()
 
     # Respaldo con tecla multimedia Mute
     windll = getattr(ctypes, "windll", None)

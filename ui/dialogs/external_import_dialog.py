@@ -285,6 +285,25 @@ class ExternalImportDialog(BaseGlassDialog):
                         self.lbl_summary.configure(text=f"¡Se añadieron {len(found)} juego(s) de '{folder_name}' a la lista!")
                     else:
                         self.lbl_summary.configure(text=f"No se encontraron nuevos ejecutables de juegos en '{folder_name}'.")
+                elif action == "roms_scanned":
+                    roms, folder = args
+                    if hasattr(self, "btn_roms") and self.btn_roms.winfo_exists():
+                        self.btn_roms.configure(state="normal")
+                    if roms:
+                        new_roms = []
+                        for r in roms:
+                            rp = r.get("path", "")
+                            norm_p = os.path.normcase(os.path.abspath(rp)) if rp else ""
+                            if norm_p not in self.existing_paths:
+                                new_roms.append(r)
+                        if new_roms:
+                            self.candidates.extend(new_roms)
+                            self._populate_candidates(self.candidates)
+                            self.lbl_summary.configure(text=f"¡Se añadieron {len(new_roms)} ROM(s) detectadas a la lista!")
+                        else:
+                            self.lbl_summary.configure(text=f"Las {len(roms)} ROMs encontradas ya están en tu biblioteca.")
+                    else:
+                        self.lbl_summary.configure(text="No se detectaron ROMs con extensiones reconocidas en la carpeta.")
                 elif action == "finish_import":
                     try:
                         if self.on_import and not getattr(self, "_is_destroyed", False):
@@ -619,28 +638,27 @@ class ExternalImportDialog(BaseGlassDialog):
             root.open_add_dialog()
 
     def _open_emulator_rom_scanner(self):
-        """Permite seleccionar una carpeta de ROMs para generar títulos de emulador."""
+        """Permite seleccionar una carpeta de ROMs para generar títulos de emulador en segundo plano."""
         folder = browse_folder(parent=self, title="Seleccionar Carpeta de ROMs")
         if not folder:
             return
 
-        from core.emulator_service import scan_folder_for_roms
-        roms = scan_folder_for_roms(folder, recursive=True)
-        if roms:
-            new_roms = []
-            for r in roms:
-                rp = r.get("path", "")
-                norm_p = os.path.normcase(os.path.abspath(rp)) if rp else ""
-                if norm_p not in self.existing_paths:
-                    new_roms.append(r)
-            if new_roms:
-                self.candidates.extend(new_roms)
-                self._populate_candidates(self.candidates)
-                self.lbl_summary.configure(text=f"¡Se añadieron {len(new_roms)} ROM(s) detectadas a la lista!")
-            else:
-                self.lbl_summary.configure(text=f"Las {len(roms)} ROMs encontradas ya están en tu biblioteca.")
-        else:
-            self.lbl_summary.configure(text=f"No se detectaron ROMs con extensiones reconocidas en la carpeta.")
+        folder_label = os.path.basename(os.path.abspath(folder)) or folder
+        self.lbl_summary.configure(text=f"⏳ Escaneando ROMs en '{folder_label}'...")
+        if hasattr(self, "btn_roms") and self.btn_roms.winfo_exists():
+            self.btn_roms.configure(state="disabled")
+
+        def _worker():
+            roms = []
+            try:
+                from core.emulator_service import scan_folder_for_roms
+                roms = scan_folder_for_roms(folder, recursive=True)
+            except Exception as exc:
+                logger.warning(f"Error escaneando ROMs en '{folder}': {exc}")
+            if not getattr(self, "_is_destroyed", False):
+                self._action_queue.put(("roms_scanned", (roms, folder)))
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def import_selected(self):
         selected_games: List[Dict[str, Any]] = []

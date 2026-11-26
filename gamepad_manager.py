@@ -250,7 +250,7 @@ def load_gamepad_config() -> dict:
 
 def save_gamepad_config(cfg: dict) -> bool:
     global _CONFIG_CACHE, _CONFIG_MTIME
-    tmp_file = f"{GAMEPAD_CONFIG_FILE}.tmp"
+    tmp_file = f"{GAMEPAD_CONFIG_FILE}.tmp_{os.getpid()}_{threading.get_ident()}"
     try:
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)

@@ -8,10 +8,8 @@ block_cipher = None
 # Recolectar customtkinter
 datas_ctk, binaries_ctk, hiddenimports_ctk = collect_all('customtkinter')
 
-# Datos adicionales
-datas = datas_ctk + [
-    ('assets', 'assets'),
-]
+# Datos adicionales (build.py y sync_to_player.py copian assets/ en raíz)
+datas = datas_ctk
 
 binaries = binaries_ctk
 
@@ -27,7 +25,6 @@ launcher_hiddenimports = list(set(hiddenimports_ctk + [
     'pythoncom',
     'pywintypes',
     'psutil',
-    'cffi',
     'ctypes',
     'PIL',
     'PIL.ImageTk',
@@ -124,12 +121,45 @@ sentinel_hiddenimports = [
     'core.launcher',
     'core.system',
     'core.platform_layer',
+    'core.kiosk_service',
     'core.power_service',
     'core.save_backup_service',
     'core.cloud_sync_service',
     'core.stats_service',
     'gamepad_manager',
 ]
+
+overlay_hiddenimports = list(set(hiddenimports_ctk + [
+    'win32gui',
+    'win32process',
+    'win32con',
+    'win32api',
+    'win32event',
+    'pywintypes',
+    'psutil',
+    'ctypes',
+    'PIL',
+    'PIL.ImageTk',
+    'PIL._imaging',
+    'darkdetect',
+    'packaging',
+    'core.config',
+    'core.logger',
+    'core.platform_layer',
+    'core.active_game_tracker',
+    'core.audio_service',
+    'core.power_service',
+    'core.feedback',
+    'core.gamepad_hid',
+    'gamepad_manager',
+    'gamepad_watcher',
+    'ui.display_scale',
+    'ui.theme',
+    'ui.modal_manager',
+    'ui.controller_hud',
+    'ui.dialogs.base_dialog',
+    'ui.dialogs.in_game_overlay',
+]))
 
 # 1. Main Launcher
 a_launcher = Analysis(
@@ -251,7 +281,7 @@ a_overlay = Analysis(
     pathex=['.'],
     binaries=binaries,
     datas=datas,
-    hiddenimports=launcher_hiddenimports,
+    hiddenimports=overlay_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

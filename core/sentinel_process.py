@@ -41,7 +41,13 @@ def _record_session_playtime(exe_base: str, elapsed_seconds: float, game_path: s
     if elapsed_seconds < 10.0:
         return
     try:
-        ok = record_game_session(game_path or "", elapsed_seconds, exe_base=exe_base, increment_play_count=False)
+        ok = record_game_session(
+            game_path or "",
+            elapsed_seconds,
+            exe_base=exe_base,
+            increment_play_count=False,
+            wait_for_backup=True,
+        )
         mins = max(1, int(round(elapsed_seconds / 60.0)))
         if ok:
             logger.info(f"Tiempo de juego actualizado para '{game_path or exe_base}': +{mins} min.")
@@ -49,6 +55,60 @@ def _record_session_playtime(exe_base: str, elapsed_seconds: float, game_path: s
             logger.warning(f"No se pudo emparejar el juego para actualizar tiempo: path='{game_path}', exe='{exe_base}'")
     except Exception as e:
         logger.error(f"Error registrando tiempo de juego: {e}")
+
+
+def _maybe_relaunch_launcher_for_kiosk() -> bool:
+    """Si el Modo Kiosco (Shell de Windows) está activo y el lanzador se cerró al iniciar el juego, lo relanza."""
+    try:
+        from core.kiosk_service import is_kiosk_shell_active
+        if not is_kiosk_shell_active():
+            return False
+        from gamepad_manager import load_gamepad_config
+        if not load_gamepad_config().get("close_on_game_launch", True):
+            return False
+
+        # Comprobar si ya existe una instancia viva del lanzador
+        for p in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                pname = (p.info.get("name") or "").lower()
+                if pname in ("gameflow launcher.exe", "gameflow_launcher.exe"):
+                    return False
+                cmd = p.info.get("cmdline") or []
+                if any(str(c).lower().endswith("lanzador.py") for c in cmd):
+                    return False
+            except Exception:
+                pass
+
+        import subprocess
+        creationflags = (0x08000000 | 0x00000200) if is_windows() else 0
+        launcher_exe = os.path.join(BASE_DIR, "GameFlow Launcher.exe")
+        if getattr(sys, "frozen", False) and os.path.isfile(launcher_exe):
+            subprocess.Popen(
+                [launcher_exe],
+                cwd=BASE_DIR,
+                creationflags=creationflags,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            logger.info("Modo Kiosco activo: relanzando GameFlow Launcher.exe tras cerrar el juego.")
+            return True
+
+        launcher_py = os.path.join(BASE_DIR, "lanzador.py")
+        if os.path.isfile(launcher_py):
+            subprocess.Popen(
+                [sys.executable, launcher_py],
+                cwd=BASE_DIR,
+                creationflags=creationflags,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            logger.info("Modo Kiosco activo: relanzando lanzador.py tras cerrar el juego.")
+            return True
+    except Exception as e:
+        logger.warning(f"No se pudo relanzar GameFlow en Modo Kiosco: {e}")
+    return False
 
 def main():
     parser = argparse.ArgumentParser(description="GameFlow Screen Sentinel")
@@ -199,6 +259,7 @@ def main():
 
     if ever_seen_alive:
         _record_session_playtime(exe_base, max(0.0, last_alive_time - start_time), game_path=game_path)
+    _maybe_relaunch_launcher_for_kiosk()
     logger.info("=== CENTINELA FINALIZADO LIMPIAMENTE ===")
 
 if __name__ == "__main__":

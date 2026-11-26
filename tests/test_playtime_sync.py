@@ -130,5 +130,46 @@ class TestPlaytimeSynchronization(unittest.TestCase):
         mtime2 = config_mod.get_games_file_mtime()
         self.assertGreaterEqual(mtime2, mtime1)
 
+    def test_06_save_games_allows_clearing_goals_notes_and_merges_newer_last_backup(self):
+        """
+        C6: Si memoria especifica explícitamente goals=[], notes="", save_path="" o performance_mode="default",
+        no debe resucitar valores antiguos desde disco; pero last_backup más reciente en disco sí prevalece.
+        """
+        disk_games = [
+            {
+                "name": "Game Zeta",
+                "path": "C:\\Games\\Zeta\\zeta.exe",
+                "playtime_minutes": 100,
+                "goals": [{"id": "g1", "text": "Meta vieja", "completed": False}],
+                "notes": "Nota vieja",
+                "save_path": "C:\\Saves\\Zeta",
+                "performance_mode": "turbo",
+                "last_backup": "2026-11-26 12:30",
+            }
+        ]
+        config_mod.save_games_data(disk_games, merge_existing_playtime=False)
+
+        mem_games = [
+            {
+                "name": "Game Zeta",
+                "path": "C:\\Games\\Zeta\\zeta.exe",
+                "playtime_minutes": 100,
+                "goals": [],
+                "notes": "",
+                "save_path": "",
+                "performance_mode": "default",
+                "last_backup": "2026-11-25 09:00",
+            }
+        ]
+        config_mod.save_games_data(mem_games, merge_existing_playtime=True)
+
+        reloaded = config_mod.load_games_data()
+        zeta = reloaded[0]
+        self.assertEqual(zeta["goals"], [])
+        self.assertEqual(zeta["notes"], "")
+        self.assertEqual(zeta["save_path"], "")
+        self.assertEqual(zeta["performance_mode"], "default")
+        self.assertEqual(zeta["last_backup"], "2026-11-26 12:30")
+
 if __name__ == "__main__":
     unittest.main()

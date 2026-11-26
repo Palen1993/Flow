@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import ctypes
 import queue
 import threading
@@ -161,16 +162,20 @@ class CoverPickerDialog(BaseGlassDialog):
         self._preview_drag_start_offset = 0.5
 
         self._action_queue: queue.Queue = queue.Queue()
+        self._poll_queue_id = None
+        self._initial_search_id = None
+        self._blit_after_id = None
+        self._preview_debounce_job = None
 
         self._build_ui()
         self._sync_mode_ui(trigger_search=False)
         self._bind_events()
         self.center_window()
         self.apply_rounded_corners()
-        self.after(50, self._poll_action_queue)
+        self._poll_queue_id = self.after(50, self._poll_action_queue)
 
         # Disparar búsqueda automática tras abrir
-        self.after(60, self._start_search)
+        self._initial_search_id = self.after(60, self._start_search)
 
     def _match_wp_preset_idx(self) -> int:
         """Devuelve el preset de wallpaper que coincide con la opacidad/borrosidad actual (o -1 si es personalizado)."""
@@ -304,7 +309,7 @@ class CoverPickerDialog(BaseGlassDialog):
 
         self.btn_local = ctk.CTkButton(
             search_bar,
-            text="📁 Archivo Local ",
+            text="📁 Archivo Local (Start/M)",
             font=("Segoe UI Semibold", 12),
             fg_color="#1e2434",
             hover_color="#2b3448",
@@ -401,11 +406,14 @@ class CoverPickerDialog(BaseGlassDialog):
         )
         self.lbl_prev_sub.pack(pady=(0, 4))
 
-        # Lienzo interactivo de la caja cuadrada 200x200 + reflejo (o escenario 16:9 Big Picture)
+        # Lienzo interactivo de la caja cuadrada 200x200 + reflejo (o escenario 16:9 Big Picture) escalado por DPI
+        sf = max(1.0, min(1.35, getattr(self, "scale_factor", 1.0)))
+        self._preview_canvas_w = int(round(240 * sf))
+        self._preview_canvas_h = int(round(248 * sf))
         self.preview_canvas = tk.Canvas(
             self.preview_panel,
-            width=240,
-            height=248,
+            width=self._preview_canvas_w,
+            height=self._preview_canvas_h,
             bg="#0b0d13",
             highlightthickness=1,
             highlightbackground="#1e2636",
@@ -715,11 +723,12 @@ class CoverPickerDialog(BaseGlassDialog):
         self._redraw_pending = True
 
         def _flush():
+            self._blit_after_id = None
             self._redraw_pending = False
             if self.winfo_exists():
                 self._blit_viewport_slice()
 
-        self.after(14, _flush)
+        self._blit_after_id = self.after(14, _flush)
 
     def _draw_single_card_on_master(self, idx: int):
         """Dibuja o actualiza instantáneamente (< 0.1ms) una única tarjeta sobre el lienzo maestro usando su miniatura pre-escalada."""
@@ -880,7 +889,7 @@ class CoverPickerDialog(BaseGlassDialog):
             pct_op = int(round(self.wp_opacity * 100))
             blur_tag = "Nítido" if self.wp_blur < 0.3 else ("Suave" if self.wp_blur <= 2.5 else "Borroso")
             self.lbl_sl.configure(text=f"Opacidad del fondo (LB / RB): {pct_op}%")
-            self.lbl_blur_sl.configure(text=f"Borrosidad / Desenfoque (LT / RT): {self.wp_blur:.1f} ({blur_tag})")
+            self.lbl_blur_sl.configure(text=f"Desenfoque: {self.wp_blur:.1f} ({blur_tag}) — Presets (Y)")
 
             for i, b in enumerate(self._fit_buttons):
                 is_act = (i == preset_idx)
@@ -1058,6 +1067,11 @@ class CoverPickerDialog(BaseGlassDialog):
                 s_draw.rounded_rectangle([4, 146, 4 + raw_w, 146 + raw_h], radius=8, fill=(16, 20, 28, 255), outline=(36, 44, 61, 255))
                 s_draw.text((120, 195), "Arte 16:9 Original", fill=(100, 116, 139, 255), anchor="mm", font=self._pil_font_badge)
 
+            pw = getattr(self, "_preview_canvas_w", 240)
+            ph = getattr(self, "_preview_canvas_h", 248)
+            if (pw, ph) != stage.size:
+                stage = stage.resize((pw, ph), Image.Resampling.BILINEAR)
+
             self._preview_tk_ref = ImageTk.PhotoImage(stage)
             self.preview_canvas.delete("all")
             self.preview_canvas.create_image(0, 0, image=self._preview_tk_ref, anchor="nw")
@@ -1091,6 +1105,11 @@ class CoverPickerDialog(BaseGlassDialog):
             crop_offset=self.crop_offset,
             box_size=box_size,
         )
+
+        pw = getattr(self, "_preview_canvas_w", 240)
+        ph = getattr(self, "_preview_canvas_h", 248)
+        if (pw, ph) != stage.size:
+            stage = stage.resize((pw, ph), Image.Resampling.BILINEAR)
 
         self._preview_tk_ref = ImageTk.PhotoImage(stage)
         self.preview_canvas.delete("all")
@@ -1208,7 +1227,7 @@ class CoverPickerDialog(BaseGlassDialog):
 
                 if is_wp:
                     self.lbl_status.configure(
-                        text=f"¡Se encontraron {len(results)} wallpaper(s) 16:9! Ajusta Opacidad (LB/RB) y Borrosidad (LT/RT) a la derecha.",
+                        text=f"¡Se encontraron {len(results)} wallpaper(s) 16:9! Opacidad (LB/RB), Presets (Y), Pestaña (LT/RT).",
                         text_color="#4ade80"
                     )
                 else:
@@ -1236,6 +1255,12 @@ class CoverPickerDialog(BaseGlassDialog):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _poll_action_queue(self):
+        self._poll_queue_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
         try:
             while True:
                 fn = self._action_queue.get_nowait()
@@ -1247,8 +1272,11 @@ class CoverPickerDialog(BaseGlassDialog):
             pass
         except Exception:
             pass
-        if self.winfo_exists():
-            self.after(50, self._poll_action_queue)
+        try:
+            if self.winfo_exists():
+                self._poll_queue_id = self.after(50, self._poll_action_queue)
+        except Exception:
+            pass
 
     def _prepare_card_and_preview_images(self, im: Image.Image, is_wp: bool, card_w: int):
         """Pre-escala la miniatura de tarjeta y la imagen de vista previa en el hilo secundario (0 carga en el hilo UI)."""
@@ -1277,9 +1305,9 @@ class CoverPickerDialog(BaseGlassDialog):
                 fetched_im = fetch_image_from_url(primary_u, fallback_url=fallback_u, timeout=2.2)
                 if fetched_im:
                     with _THUMB_CACHE_LOCK:
-                        if len(_GLOBAL_THUMB_CACHE) > 100:
-                            for _k in list(_GLOBAL_THUMB_CACHE.keys())[:30]:
-                                _GLOBAL_THUMB_CACHE.pop(_k, None)
+                        while len(_GLOBAL_THUMB_CACHE) >= 48:
+                            oldest_key = next(iter(_GLOBAL_THUMB_CACHE))
+                            _GLOBAL_THUMB_CACHE.pop(oldest_key, None)
                         self._thumb_cache[primary_u] = fetched_im
                     im = fetched_im.copy()
 
@@ -1336,11 +1364,18 @@ class CoverPickerDialog(BaseGlassDialog):
         def _bg_hd():
             if gen != self._search_generation:
                 return
-            im_hd = self._thumb_cache.get(poster_u)
+            with _THUMB_CACHE_LOCK:
+                cached_hd = self._thumb_cache.get(poster_u)
+                im_hd = cached_hd.copy() if cached_hd is not None else None
             if not im_hd:
-                im_hd = fetch_image_from_url(poster_u, timeout=4.5)
-                if im_hd:
-                    self._thumb_cache[poster_u] = im_hd
+                fetched_hd = fetch_image_from_url(poster_u, timeout=4.5)
+                if fetched_hd:
+                    with _THUMB_CACHE_LOCK:
+                        while len(_GLOBAL_THUMB_CACHE) >= 48:
+                            oldest_key = next(iter(_GLOBAL_THUMB_CACHE))
+                            _GLOBAL_THUMB_CACHE.pop(oldest_key, None)
+                        self._thumb_cache[poster_u] = fetched_hd
+                    im_hd = fetched_hd.copy()
             if im_hd and gen == self._search_generation:
                 self.hd_pil_by_idx[idx] = im_hd
                 iw, ih = im_hd.size
@@ -1384,7 +1419,7 @@ class CoverPickerDialog(BaseGlassDialog):
         if self.asset_mode == "wallpaper":
             self.btn_confirm.configure(state="normal", text="✓ Aplicar Wallpaper 16:9 ")
             self.lbl_status.configure(
-                text=f"Wallpaper seleccionado: '{chosen.get('name')}'. Ajusta Opacidad (LB/RB) y Borrosidad (LT/RT) a la derecha.",
+                text=f"Wallpaper seleccionado: '{chosen.get('name')}'. Opacidad (LB/RB), Presets (Y), Pestaña (LT/RT).",
                 text_color=COLOR_CYAN_ACCENT
             )
         else:
@@ -1457,14 +1492,17 @@ class CoverPickerDialog(BaseGlassDialog):
             self._switch_asset_mode(next_mode)
             return True
 
-        if (inputs.get("a", False) and not prev_inputs.get("a", False)) or \
-           (inputs.get("start", False) and not prev_inputs.get("start", False)):
+        if (inputs.get("a", False) and not prev_inputs.get("a", False)):
             self._confirm_selected()
+            return True
+
+        if inputs.get("start", False) and not prev_inputs.get("start", False):
+            self._pick_local_file()
             return True
 
         if inputs.get("y", False) and not prev_inputs.get("y", False):
             if self.asset_mode == "wallpaper":
-                next_p = (max(-1, self._wp_preset_idx) + 1) % 4  # Cicla entre los 4 presets de Nitidez/Opacidad
+                next_p = (max(-1, self._wp_preset_idx) + 1) % len(self._wp_presets)  # Cicla todos los presets incluyendo Sin Fondo
                 self._set_fit_preset(next_p)
             else:
                 next_preset = (self._fit_preset_idx + 1) % len(self._fit_presets)
@@ -1567,7 +1605,7 @@ class CoverPickerDialog(BaseGlassDialog):
                             height=1080,
                             crop_offset=0.5
                         )
-                        tmp_out = f"{target_file_path}.tmp"
+                        tmp_out = f"{target_file_path}.tmp_{os.getpid()}_{threading.get_ident()}_{int(time.time()*1000)}"
                         adapted.save(tmp_out, "PNG", compress_level=1)
                         os.replace(tmp_out, target_file_path)
                         success = True
@@ -1632,7 +1670,7 @@ class CoverPickerDialog(BaseGlassDialog):
                         crop_anchor=chosen_crop_anchor,
                         crop_offset=chosen_crop_offset
                     )
-                    tmp_out = f"{target_file_path}.tmp"
+                    tmp_out = f"{target_file_path}.tmp_{os.getpid()}_{threading.get_ident()}_{int(time.time()*1000)}"
                     adapted.save(tmp_out, "PNG", compress_level=1)
                     os.replace(tmp_out, target_file_path)
                     success = True
@@ -1674,6 +1712,21 @@ class CoverPickerDialog(BaseGlassDialog):
         threading.Thread(target=_download_worker, daemon=True).start()
 
     def destroy(self):
+        for attr in ("_poll_queue_id", "_initial_search_id", "_blit_after_id", "_preview_debounce_job"):
+            job = getattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        with _THUMB_CACHE_LOCK:
+            large_keys = [
+                k for k, im in _GLOBAL_THUMB_CACHE.items()
+                if im is not None and (getattr(im, "width", 0) > 640 or getattr(im, "height", 0) > 640)
+            ]
+            for k in large_keys:
+                _GLOBAL_THUMB_CACHE.pop(k, None)
         try:
             self.grab_release()
         except Exception:

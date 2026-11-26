@@ -31,7 +31,7 @@ from ui.theme import (
     COLOR_STATUS_SUCCESS, COLOR_STATUS_DANGER,
     COLOR_TEXT_MAIN, COLOR_TEXT_WHITE, COLOR_TEXT_BRIGHT, COLOR_TEXT_MUTED,
     COLOR_TEXT_MUTED_LIGHT, COLOR_TEXT_DIM,
-    font_button, font_body, font_title
+    font_button, font_body, font_title, scroll_to_widget
 )
 
 
@@ -913,5 +913,9 @@ class GameStatsDialog(BaseGlassDialog):
         for i, card in enumerate(self._goal_widgets):
             if i == self.selected_goal_idx:
                 card.configure(border_color=COLOR_CYAN_ACCENT, border_width=1.5)
+                try:
+                    scroll_to_widget(self.goals_scroll, card)
+                except Exception:
+                    pass
             else:
                 card.configure(border_color=COLOR_BORDER_CARD, border_width=1)

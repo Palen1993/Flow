@@ -12,6 +12,7 @@ Módulo encargado de:
 import os
 import re
 import json
+import threading
 from typing import List, Dict, Any, Optional, Tuple
 
 try:
@@ -26,7 +27,7 @@ except Exception:
         return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     def save_json_atomic(filepath: str, data: Any):
-        tmp = filepath + ".tmp"
+        tmp = f"{filepath}.tmp_{os.getpid()}_{threading.get_ident()}"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
         os.replace(tmp, filepath)

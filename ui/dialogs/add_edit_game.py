@@ -135,7 +135,17 @@ class AddEditGameDialog(BaseGlassDialog):
         
         ctk.CTkLabel(left_frame, text="Carátula 3D", font=font_button(14), text_color=COLOR_TEXT_BRIGHT).pack(pady=(12, 4))
         
-        self.cover_canvas = tk.Canvas(left_frame, width=180, height=220, bg=COLOR_BG_DARK, highlightthickness=0, cursor="hand2")
+        sf = max(1.0, min(1.35, getattr(self, "scale_factor", 1.0)))
+        self._cover_canvas_w = int(round(180 * sf))
+        self._cover_canvas_h = int(round(220 * sf))
+        self.cover_canvas = tk.Canvas(
+            left_frame,
+            width=self._cover_canvas_w,
+            height=self._cover_canvas_h,
+            bg=COLOR_BG_DARK,
+            highlightthickness=0,
+            cursor="hand2",
+        )
         self.cover_canvas.pack(pady=4)
         self.cover_canvas.bind("<Button-1>", lambda e: self.download_online_hd_cover())
 
@@ -389,7 +399,12 @@ class AddEditGameDialog(BaseGlassDialog):
         preview = Image.new('RGBA', (180, 220), (13, 15, 20, 255))
         preview.paste(jewel, (20, 10))
         preview.paste(refl, (20, 10 + size), refl)
-        
+
+        target_w = getattr(self, "_cover_canvas_w", 180)
+        target_h = getattr(self, "_cover_canvas_h", 220)
+        if (target_w, target_h) != (180, 220):
+            preview = preview.resize((target_w, target_h), Image.Resampling.BILINEAR)
+
         self.preview_image_ref = ImageTk.PhotoImage(preview)
         self.cover_canvas.delete("all")
         self.cover_canvas.create_image(0, 0, image=self.preview_image_ref, anchor="nw")
@@ -448,38 +463,41 @@ class AddEditGameDialog(BaseGlassDialog):
 
         self.btn_auto_wallpaper.configure(text="Descargando...", state="disabled")
         self.update_idletasks()
+        self.start_bg_task()
 
         def _worker():
             success = False
-            # 1. SteamGridDB Hero oficial
-            assets = fetch_steamgriddb_best_assets(name)
-            if assets and assets.get("hero_url"):
-                if download_and_save_wallpaper(assets["hero_url"], target_wp):
-                    success = True
-
-            # 2. Fallback: búsqueda de wallpapers 1080p
-            if not success:
-                cands = search_wallpaper_candidates(name, max_results=3)
-                for c in cands:
-                    p_url = c.get("poster_url")
-                    if p_url and download_and_save_wallpaper(p_url, target_wp):
+            try:
+                # 1. SteamGridDB Hero oficial
+                assets = fetch_steamgriddb_best_assets(name)
+                if assets and assets.get("hero_url"):
+                    if download_and_save_wallpaper(assets["hero_url"], target_wp):
                         success = True
-                        break
 
-            def _on_done():
-                if not self.winfo_exists():
-                    return
-                if success and os.path.isfile(target_wp):
-                    self.current_wallpaper_path = target_wp
-                    self.btn_auto_wallpaper.configure(text="✓ Fondo Aplicado", state="normal")
-                    from ui.dialogs.glass_message_box import show_info
-                    show_info("Fondo 16:9 Descargado", f"Se descargó y aplicó un fondo panorámico en alta definición para '{name}'.", parent=self)
-                else:
-                    self.btn_auto_wallpaper.configure(text="⚡ Fondo 16:9 Auto", state="normal")
-                    show_warning("Fondo No Encontrado", f"No se encontró un fondo 16:9 automático para '{name}'. Puedes buscarlo con 'Arte / Wallpaper'.", parent=self)
+                # 2. Fallback: búsqueda de wallpapers 1080p
+                if not success:
+                    cands = search_wallpaper_candidates(name, max_results=3)
+                    for c in cands:
+                        p_url = c.get("poster_url")
+                        if p_url and download_and_save_wallpaper(p_url, target_wp):
+                            success = True
+                            break
+            except Exception:
+                success = False
+            finally:
+                def _on_done(ok=success):
+                    if not self.winfo_exists():
+                        return
+                    if ok and os.path.isfile(target_wp):
+                        self.current_wallpaper_path = target_wp
+                        self.btn_auto_wallpaper.configure(text="✓ Fondo Aplicado", state="normal")
+                        from ui.dialogs.glass_message_box import show_info
+                        show_info("Fondo 16:9 Descargado", f"Se descargó y aplicó un fondo panorámico en alta definición para '{name}'.", parent=self)
+                    else:
+                        self.btn_auto_wallpaper.configure(text="⚡ Fondo 16:9 Auto", state="normal")
+                        show_warning("Fondo No Encontrado", f"No se encontró un fondo 16:9 automático para '{name}'. Puedes buscarlo con 'Arte / Wallpaper'.", parent=self)
 
-            if self.winfo_exists():
-                self.after(0, _on_done)
+                self.finish_bg_task(_on_done)
 
         import threading
         threading.Thread(target=_worker, daemon=True).start()

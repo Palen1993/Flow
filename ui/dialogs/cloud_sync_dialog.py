@@ -44,7 +44,7 @@ from ui.theme import (
     COLOR_STATUS_SUCCESS, COLOR_STATUS_DANGER,
     COLOR_TEXT_MAIN, COLOR_TEXT_WHITE, COLOR_TEXT_BRIGHT, COLOR_TEXT_MUTED,
     COLOR_TEXT_MUTED_LIGHT, COLOR_TEXT_DIM,
-    font_button, font_body, font_title
+    font_button, font_body, font_title, apply_gamepad_focus, scroll_to_widget
 )
 
 
@@ -83,6 +83,7 @@ class CloudSyncDialog(BaseGlassDialog):
 
         self._build_ui()
         self._update_provider_ui()
+        self._update_nav_focus_visuals()
         self._bind_events()
 
     def _build_ui(self):
@@ -123,6 +124,22 @@ class CloudSyncDialog(BaseGlassDialog):
             anchor="w"
         )
         lbl_sub.pack(anchor="w")
+
+        btn_close = ctk.CTkButton(
+            self.header_bar,
+            text="✕  Guardar y Salir (B)",
+            width=155,
+            height=32,
+            font=font_button(11),
+            fg_color=COLOR_BTN_SECONDARY_BG,
+            hover_color=COLOR_BTN_SECONDARY_HOVER,
+            border_color=COLOR_BTN_SECONDARY_BORDER,
+            border_width=1,
+            corner_radius=16,
+            text_color=COLOR_TEXT_WHITE,
+            command=self.close,
+        )
+        btn_close.pack(side="right", padx=(10, 0))
 
         # ---------------- Contenedor con Scroll ----------------
         self.scroll_content = ctk.CTkScrollableFrame(
@@ -444,6 +461,7 @@ class CloudSyncDialog(BaseGlassDialog):
             # Si el campo de carpeta está vacío, intentar autodetectar la del proveedor
             if not self.entry_folder_path.get().strip():
                 self._on_autodetect_provider_folder(silent=True)
+        self._update_nav_focus_visuals()
 
     def _on_select_provider(self, provider_key: str):
         feedback_click()
@@ -504,24 +522,29 @@ class CloudSyncDialog(BaseGlassDialog):
         cfg = self._get_current_dialog_config()
         self.lbl_conn_status.configure(text="⏳ Probando conexión...", text_color=COLOR_CYAN_ACCENT)
         self.update_idletasks()
+        self.start_bg_task()
 
         def _worker():
-            success, msg = test_cloud_connection(cfg)
+            success = False
+            msg = "Error desconocido"
+            try:
+                success, msg = test_cloud_connection(cfg)
+            except Exception as exc:
+                success, msg = False, str(exc)
+            finally:
+                def _update_ui(ok=success, text=msg):
+                    if not self.winfo_exists():
+                        return
+                    if ok:
+                        self.lbl_conn_status.configure(text=f"🟢 {text}", text_color=COLOR_STATUS_SUCCESS)
+                        try:
+                            trigger_haptic(1000, 1000, 15)
+                        except Exception:
+                            pass
+                    else:
+                        self.lbl_conn_status.configure(text=f"🔴 Error: {text}", text_color=COLOR_STATUS_DANGER)
 
-            def _update_ui():
-                if not self.winfo_exists():
-                    return
-                if success:
-                    self.lbl_conn_status.configure(text=f"🟢 {msg}", text_color=COLOR_STATUS_SUCCESS)
-                    try:
-                        trigger_haptic(1000, 1000, 15)
-                    except Exception:
-                        pass
-                else:
-                    self.lbl_conn_status.configure(text=f"🔴 Error: {msg}", text_color=COLOR_STATUS_DANGER)
-
-            if self.winfo_exists():
-                self.after(0, _update_ui)
+                self.finish_bg_task(_update_ui)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -539,40 +562,45 @@ class CloudSyncDialog(BaseGlassDialog):
         self.sync_in_progress = True
         self.btn_sync_now.configure(state="disabled")
         self.lbl_sync_progress.configure(text="Iniciando sincronización...")
+        self.start_bg_task()
 
         def _progress(idx, total, g_name):
-            if self.winfo_exists():
-                self.after(0, lambda: self.lbl_sync_progress.configure(
-                    text=f"Sincronizando [{idx}/{total}]: {g_name}..."
-                ) if self.winfo_exists() else None)
+            self.enqueue_ui_action(
+                lambda i=idx, t=total, n=g_name: self.lbl_sync_progress.configure(
+                    text=f"Sincronizando [{i}/{t}]: {n}..."
+                )
+            )
 
         def _worker():
-            res = sync_all_games(self.games, progress_cb=_progress)
+            res: Dict[str, Any] = {"success": False, "total_uploaded": 0, "errors": ["Error interno"]}
+            try:
+                res = sync_all_games(self.games, progress_cb=_progress)
+            except Exception as exc:
+                res = {"success": False, "total_uploaded": 0, "errors": [str(exc)]}
+            finally:
+                def _done(result=res):
+                    if not self.winfo_exists():
+                        return
+                    self.sync_in_progress = False
+                    self.btn_sync_now.configure(state="normal")
+                    up = result.get("total_uploaded", 0)
+                    if result.get("success"):
+                        self.lbl_sync_progress.configure(
+                            text=f"✓ Sincronización completada ({up} nuevos backups subidos).",
+                            text_color=COLOR_STATUS_SUCCESS
+                        )
+                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+                        self.lbl_last_sync.configure(text=f"Última sincr.: {now_str}")
+                    else:
+                        err_txt = "; ".join(result.get("errors", []))[:60]
+                        self.lbl_sync_progress.configure(
+                            text=f"Completado con avisos: {err_txt}",
+                            text_color="#FBBF24"
+                        )
+                    if self.on_sync_completed:
+                        self.on_sync_completed()
 
-            def _done():
-                if not self.winfo_exists():
-                    return
-                self.sync_in_progress = False
-                self.btn_sync_now.configure(state="normal")
-                up = res.get("total_uploaded", 0)
-                if res.get("success"):
-                    self.lbl_sync_progress.configure(
-                        text=f"✓ Sincronización completada ({up} nuevos backups subidos).",
-                        text_color=COLOR_STATUS_SUCCESS
-                    )
-                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-                    self.lbl_last_sync.configure(text=f"Última sincr.: {now_str}")
-                else:
-                    err_txt = "; ".join(res.get("errors", []))[:60]
-                    self.lbl_sync_progress.configure(
-                        text=f"Completado con avisos: {err_txt}",
-                        text_color="#FBBF24"
-                    )
-                if self.on_sync_completed:
-                    self.on_sync_completed()
-
-            if self.winfo_exists():
-                self.after(0, _done)
+                self.finish_bg_task(_done)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -592,6 +620,98 @@ class CloudSyncDialog(BaseGlassDialog):
     # -------------------------------------------------------------------------
     # Soporte 100% de Mando
     # -------------------------------------------------------------------------
+    def _get_active_nav_elements(self) -> List[Any]:
+        """Devuelve la lista ordenada de controles interactivos visibles según el proveedor activo."""
+        if self.selected_provider == PROVIDER_WEBDAV:
+            candidates = (
+                getattr(self, "entry_webdav_url", None),
+                getattr(self, "entry_webdav_user", None),
+                getattr(self, "entry_webdav_pwd", None),
+                getattr(self, "switch_enabled", None),
+                getattr(self, "switch_auto", None),
+                getattr(self, "btn_test_conn", None),
+                getattr(self, "btn_sync_now", None),
+            )
+        else:
+            candidates = (
+                getattr(self, "entry_folder_path", None),
+                getattr(self, "btn_browse", None),
+                getattr(self, "btn_autodetect", None),
+                getattr(self, "switch_enabled", None),
+                getattr(self, "switch_auto", None),
+                getattr(self, "btn_test_conn", None),
+                getattr(self, "btn_sync_now", None),
+            )
+        return [w for w in candidates if w is not None]
+
+    def _update_nav_focus_visuals(self):
+        """Resalta el control vertical actualmente enfocado con el mando y hace auto-scroll."""
+        elems = self._get_active_nav_elements()
+        if not elems:
+            return
+        self._current_nav_idx = max(0, min(len(elems) - 1, int(getattr(self, "_current_nav_idx", 0))))
+        for idx, w in enumerate(elems):
+            is_foc = (idx == self._current_nav_idx)
+            if isinstance(w, ctk.CTkEntry):
+                role = "entry"
+            elif isinstance(w, ctk.CTkSwitch):
+                role = "switch"
+            elif w is getattr(self, "btn_sync_now", None):
+                role = "primary"
+            else:
+                role = "secondary"
+            try:
+                apply_gamepad_focus(w, is_foc, role=role)
+            except Exception:
+                pass
+        try:
+            if hasattr(self, "scroll_content"):
+                scroll_to_widget(self.scroll_content, elems[self._current_nav_idx])
+        except Exception:
+            pass
+
+    def _open_osk_for_entry(self, entry_widget: ctk.CTkEntry, title: str = "Editar Campo"):
+        from ui.dialogs.on_screen_keyboard import prompt_on_screen_keyboard
+        family = getattr(self.parent, "_current_controller_family", "xbox")
+
+        def _on_confirm(val: str):
+            if val is not None and self.winfo_exists():
+                entry_widget.delete(0, "end")
+                entry_widget.insert(0, val)
+
+        prompt_on_screen_keyboard(
+            self,
+            title=title,
+            initial_text=entry_widget.get(),
+            on_confirm=_on_confirm,
+            family=family,
+        )
+
+    def _activate_focused_nav_element(self):
+        """Ejecuta o alterna el control enfocado actualmente al pulsar A."""
+        elems = self._get_active_nav_elements()
+        if not elems:
+            self._on_test_connection()
+            return
+        idx = max(0, min(len(elems) - 1, int(getattr(self, "_current_nav_idx", 0))))
+        w = elems[idx]
+        if w in (getattr(self, "switch_enabled", None), getattr(self, "switch_auto", None)):
+            try:
+                w.toggle()
+            except Exception:
+                pass
+            feedback_click()
+        elif isinstance(w, ctk.CTkEntry):
+            self._open_osk_for_entry(w, title="Editar Configuración Cloud")
+        elif w is getattr(self, "btn_browse", None):
+            self._on_browse_folder()
+        elif w is getattr(self, "btn_autodetect", None):
+            self._on_autodetect_provider_folder()
+        elif w is getattr(self, "btn_sync_now", None):
+            self._on_sync_now()
+        else:
+            self._on_test_connection()
+
     def handle_gamepad_input(self, inputs: Dict[str, Any], prev_inputs: Dict[str, Any]) -> bool:
         """Navegación nativa con mando para CloudSyncDialog."""
         if (inputs.get("b", False) and not prev_inputs.get("b", False)) or \
@@ -607,8 +727,35 @@ class CloudSyncDialog(BaseGlassDialog):
             if self.selected_provider != PROVIDER_WEBDAV:
                 self._on_browse_folder()
                 return True
+            elems = self._get_active_nav_elements()
+            if elems:
+                w = elems[max(0, min(len(elems) - 1, int(getattr(self, "_current_nav_idx", 0))))]
+                if isinstance(w, ctk.CTkEntry):
+                    self._open_osk_for_entry(w, title="Editar WebDAV")
+                    return True
 
-        # Cruceta Arriba / Abajo para alternar entre proveedores o probar conexión
+        # Cruceta Arriba / Abajo para recorrer todos los controles (switches, rutas, acciones)
+        up_now = inputs.get("up", False) or inputs.get("dpad_up", False)
+        up_prev = prev_inputs.get("up", False) or prev_inputs.get("dpad_up", False)
+        if up_now and not up_prev:
+            elems = self._get_active_nav_elements()
+            if elems and self._current_nav_idx > 0:
+                self._current_nav_idx -= 1
+                self._update_nav_focus_visuals()
+                feedback_click()
+            return True
+
+        down_now = inputs.get("down", False) or inputs.get("dpad_down", False)
+        down_prev = prev_inputs.get("down", False) or prev_inputs.get("dpad_down", False)
+        if down_now and not down_prev:
+            elems = self._get_active_nav_elements()
+            if elems and self._current_nav_idx < len(elems) - 1:
+                self._current_nav_idx += 1
+                self._update_nav_focus_visuals()
+                feedback_click()
+            return True
+
+        # Cruceta Izquierda / Derecha para alternar entre proveedores
         if inputs.get("left", False) and not prev_inputs.get("left", False):
             prov_keys = [PROVIDER_ONEDRIVE, PROVIDER_GDRIVE, PROVIDER_DROPBOX, PROVIDER_LOCAL_FOLDER, PROVIDER_WEBDAV]
             curr_idx = prov_keys.index(self.selected_provider) if self.selected_provider in prov_keys else 0
@@ -623,9 +770,9 @@ class CloudSyncDialog(BaseGlassDialog):
             self._on_select_provider(prov_keys[new_idx])
             return True
 
-        # Botón A: Probar conexión o guardar
+        # Botón A: Activar el control enfocado (toggle switch, OSK en entry, probar o sincronizar)
         if inputs.get("a", False) and not prev_inputs.get("a", False):
-            self._on_test_connection()
+            self._activate_focused_nav_element()
             return True
 
         return False
