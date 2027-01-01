@@ -15,6 +15,7 @@ __pycache__/
 .cache/
 .launch_timestamp
 *.log
+*.log.*
 *.tmp
 *.bak
 .perm_test*
